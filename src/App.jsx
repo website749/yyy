@@ -427,6 +427,19 @@ try {
 
 const appId = 'ramit-7e364';
 
+let _authSignInPromise = null;
+const ensureFirebaseAuth = async () => {
+  if (!auth) return null;
+  if (auth.currentUser) return auth.currentUser;
+  if (!_authSignInPromise) {
+    _authSignInPromise = signInAnonymously(auth)
+      .then((cred) => cred?.user || auth.currentUser || null)
+      .catch(() => auth.currentUser || null)
+      .finally(() => { _authSignInPromise = null; });
+  }
+  return _authSignInPromise;
+};
+
 const injectStyles = () => {
   const styleId = 'khmer-app-styles';
   let styleEl = document.getElementById(styleId);
@@ -1069,6 +1082,7 @@ export default function App() {
 
   const [user, setUser] = useState(getInitialUser);
   const [authReady, setAuthReady] = useState(() => Boolean(auth && auth.currentUser));
+  const [fbAuthUid, setFbAuthUid] = useState(() => (auth && auth.currentUser ? auth.currentUser.uid : ''));
   
   const [language, setLanguage] = useState(() => localStorage.getItem('tp_app_lang') || 'kh');
 
@@ -1320,26 +1334,33 @@ useEffect(() => {
       setAuthReady(true);
       return;
     }
-    let settled = false;
-    const markReady = () => {
-      if (!settled) {
-        settled = true;
-        setAuthReady(true);
-      }
-    };
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       if (currentUser) {
-        markReady();
+        setFbAuthUid(currentUser.uid);
+        setAuthReady(true);
       } else {
-        signInAnonymously(auth).then(markReady).catch(() => {});
+        ensureFirebaseAuth().then((u) => {
+          if (u) {
+            setFbAuthUid(u.uid);
+            setAuthReady(true);
+          }
+        });
       }
     });
     if (auth.currentUser) {
-      markReady();
+      setFbAuthUid(auth.currentUser.uid);
+      setAuthReady(true);
     } else {
-      signInAnonymously(auth).then(markReady).catch(() => {});
+      ensureFirebaseAuth().then((u) => {
+        if (u) {
+          setFbAuthUid(u.uid);
+          setAuthReady(true);
+        }
+      });
     }
-    const offlineFallback = setTimeout(markReady, 4000);
+    const offlineFallback = setTimeout(() => {
+      setAuthReady(true);
+    }, 4000);
     return () => {
       clearTimeout(offlineFallback);
       unsubscribe();
@@ -1662,7 +1683,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
         unsubProfile(); unsubAllUsers(); unsubLocations(); unsubChats(); 
         unsubLogs(); unsubActivity(); unsubNotif(); unsubFavs(); unsubConfig(); unsubTheme(); unsubStats(); unsubTargets(); unsubAppeals();
     };
-  }, [user, authReady]);
+  }, [user, authReady, fbAuthUid]);
 
   // Handle Contacts and Friend Requests Separately based on isAdmin Role
   useEffect(() => {
@@ -2759,7 +2780,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
            {currentView === 'admin' && isAdmin && (
               <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2">
                 <AdminDashboard 
-                  locations={locations} setLocations={setLocations} pendingLocations={pendingLocations} usersList={usersList} cyberLogs={cyberLogs} activityLogs={activityLogs} notifications={notifications} chats={chats} dbRegions={dbRegions} setDbRegions={setDbRegions} db={db} appId={appId} authReady={authReady} showToast={showToast} setCurrentView={setCurrentView} setIsAdmin={setIsAdmin} chatTargets={chatTargets} setChatTargets={setChatTargets} appeals={appeals} setAppeals={setAppeals} cosmicTheme={cosmicTheme} setCosmicTheme={setCosmicTheme} customBg={customBg} setCustomBg={setCustomBg} appLogo={appLogo} setAppLogo={setAppLogo} gatewayBg={gatewayBg} setGatewayBg={setGatewayBg} chatFeatureEnabled={chatFeatureEnabled} setChatFeatureEnabled={setChatFeatureEnabled} boostModeEnabled={boostModeEnabled} setBoostModeEnabled={setBoostModeEnabled} boostFeatureRemoved={boostFeatureRemoved} setBoostFeatureRemoved={setBoostFeatureRemoved} homeBannerIcon={homeBannerIcon} setHomeBannerIcon={setHomeBannerIcon}
+                  locations={locations} setLocations={setLocations} pendingLocations={pendingLocations} usersList={usersList} cyberLogs={cyberLogs} activityLogs={activityLogs} notifications={notifications} chats={chats} dbRegions={dbRegions} setDbRegions={setDbRegions} db={db} appId={appId} authReady={authReady} fbAuthUid={fbAuthUid} showToast={showToast} setCurrentView={setCurrentView} setIsAdmin={setIsAdmin} chatTargets={chatTargets} setChatTargets={setChatTargets} appeals={appeals} setAppeals={setAppeals} cosmicTheme={cosmicTheme} setCosmicTheme={setCosmicTheme} customBg={customBg} setCustomBg={setCustomBg} appLogo={appLogo} setAppLogo={setAppLogo} gatewayBg={gatewayBg} setGatewayBg={setGatewayBg} chatFeatureEnabled={chatFeatureEnabled} setChatFeatureEnabled={setChatFeatureEnabled} boostModeEnabled={boostModeEnabled} setBoostModeEnabled={setBoostModeEnabled} boostFeatureRemoved={boostFeatureRemoved} setBoostFeatureRemoved={setBoostFeatureRemoved} homeBannerIcon={homeBannerIcon} setHomeBannerIcon={setHomeBannerIcon}
                 />
               </div>
            )}
@@ -3799,7 +3820,7 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
   const stats = [
     { label: 'អ្នកចុះឈ្មោះប្រើប្រាស់', count: registeredTotal, color: 'text-slate-800', desc: 'សរុបតាំងពីដើម' },
     { label: 'អ្នកប្រើប្រាស់ (ខែនេះ)', count: usersThisMonth, color: 'text-sky-500', desc: `ក្នុងខែទី ${currentMonth + 1}` },
-    { label: `អ្នកប្រើប្រាស់ទាំងអស់ (មិថុនា-${khmerMonths[currentMonth]}) + អ្នកចុចរំលង`, count: usersJuneToNow, subCount: `អ្នកចុចរំលង: ${skipUsersTotal}`, color: 'text-indigo-600', desc: `ក្នុងឆ្នាំ ${currentYear}` },
+    { label: `អ្នកប្រើប្រាស់ទាំងអស់ + អ្នកចុចរំលង(មិថុនា-${khmerMonths[currentMonth]})`, count: usersJuneToNow, subCount: `អ្នកចុចរំលង: ${skipUsersTotal}`, color: 'text-indigo-600', desc: `ក្នុងឆ្នាំ ${currentYear}` },
     { label: 'ទីតាំងសរុប', count: (locations || []).length, color: 'text-slate-800', desc: 'សរុបតាំងពីដើម' },
     { label: 'ទីតាំងបញ្ចូល (ខែនេះ)', count: locsThisMonth, color: 'text-[#10b981]', desc: `ក្នុងខែទី ${currentMonth + 1}` },
     { label: 'ទីតាំងបញ្ចូល (ឆ្នាំនេះ)', count: locsThisYear, color: 'text-rose-500', desc: `ក្នុងឆ្នាំ ${currentYear}` },
@@ -5487,7 +5508,7 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
   );
 };
 
-const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], usersList = [], cyberLogs = [], activityLogs = [], notifications = [], chats = [], dbRegions, setDbRegions, db, appId, authReady = true, showToast, setCurrentView, setIsAdmin, chatTargets = [], setChatTargets, appeals = [], setAppeals, cosmicTheme, setCosmicTheme, customBg, setCustomBg, appLogo, setAppLogo, gatewayBg, setGatewayBg, chatFeatureEnabled, setChatFeatureEnabled, boostModeEnabled, setBoostModeEnabled, boostFeatureRemoved, setBoostFeatureRemoved, homeBannerIcon, setHomeBannerIcon }) => {
+const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], usersList = [], cyberLogs = [], activityLogs = [], notifications = [], chats = [], dbRegions, setDbRegions, db, appId, authReady = true, fbAuthUid = '', showToast, setCurrentView, setIsAdmin, chatTargets = [], setChatTargets, appeals = [], setAppeals, cosmicTheme, setCosmicTheme, customBg, setCustomBg, appLogo, setAppLogo, gatewayBg, setGatewayBg, chatFeatureEnabled, setChatFeatureEnabled, boostModeEnabled, setBoostModeEnabled, boostFeatureRemoved, setBoostFeatureRemoved, homeBannerIcon, setHomeBannerIcon }) => {
   const [activeTab, setActiveTab] = useState('data'); 
   const [sendMode, setSendMode] = useState('all');
   const [selectedMsgTargets, setSelectedMsgTargets] = useState([]);
@@ -5587,6 +5608,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   });
   const [howToLoaded, setHowToLoaded] = useState(false);
   const [howToLoading, setHowToLoading] = useState(false);
+  const [howToError, setHowToError] = useState('');
   const [isSavingHowTo, setIsSavingHowTo] = useState(false);
   const howToDirtyRef = useRef(false);
 
@@ -5600,14 +5622,18 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   });
 
   const loadHowToFromDb = async (force = false) => {
-      if (!db || !appId || !authReady) return;
+      if (!db || !appId) return;
       setHowToLoading(true);
+      setHowToError('');
       try {
+          await ensureFirebaseAuth();
           const howToRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use');
           let snap = null;
+          let serverErrMsg = '';
           try {
               snap = await getDocFromServer(howToRef);
           } catch (serverErr) {
+              serverErrMsg = serverErr?.code ? `${serverErr.code}: ${serverErr.message}` : (serverErr?.message || '');
               snap = await getDoc(howToRef);
           }
           if (snap && snap.exists()) {
@@ -5618,11 +5644,14 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                   if (force) howToDirtyRef.current = false;
               }
               setHowToLoaded(true);
+              setHowToError('');
           } else if (snap && !snap.metadata?.fromCache) {
               setHowToLoaded(true);
+          } else if (serverErrMsg) {
+              setHowToError(serverErrMsg);
           }
       } catch (err) {
-          // Keep cached data if network fetch fails
+          setHowToError(err?.code ? `${err.code}: ${err.message}` : (err?.message || 'មិនអាចទាញទិន្នន័យបានទេ'));
       } finally {
           setHowToLoading(false);
       }
@@ -5641,21 +5670,30 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
               }
               setHowToLoaded(true);
               setHowToLoading(false);
+              setHowToError('');
           } else if (!docSnap.metadata?.fromCache) {
               setHowToLoaded(true);
               setHowToLoading(false);
           }
       }, (err) => {
           setHowToLoading(false);
+          if (err?.code === 'permission-denied') {
+              ensureFirebaseAuth().then((u) => {
+                  if (u) loadHowToFromDb(false);
+                  else setHowToError('permission-denied: សូមពិនិត្យការភ្ជាប់អ៊ីនធឺណិត រួចចុច "ទាញឡើងវិញ"');
+              });
+          } else {
+              setHowToError(err?.code ? `${err.code}: ${err.message}` : 'Error loading how_to_use');
+          }
       });
       return () => unsub();
-  }, [db, appId, authReady]);
+  }, [db, appId, authReady, fbAuthUid]);
 
   useEffect(() => {
-      if (activeTab === 'how_to' && authReady && !howToDirtyRef.current) {
+      if (activeTab === 'how_to' && !howToDirtyRef.current) {
           loadHowToFromDb(false);
       }
-  }, [activeTab, authReady]);
+  }, [activeTab, authReady, fbAuthUid]);
 
   const [confirmAction, setConfirmAction] = useState(null);
   const [monitoringUser, setMonitoringUser] = useState(null);
@@ -5954,6 +5992,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   const fetchLatestRegionsData = async () => {
       const fallback = dbRegions && typeof dbRegions === 'object' ? dbRegions : DEFAULT_REGIONS;
       if (!db || !appId) return fallback;
+      await ensureFirebaseAuth();
       const regionsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions');
       try {
           const serverSnap = await getDocFromServer(regionsRef);
@@ -7101,6 +7140,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                               }
                               setIsSavingHowTo(true);
                               try {
+                                  await ensureFirebaseAuth();
                                   const payload = normalizeHowToPayload(howToData);
                                   await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), payload);
                                   try { localStorage.setItem('tp_cache_how_to_use', JSON.stringify(payload)); } catch(e) {}
@@ -7118,6 +7158,13 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                        </button>
                    </div>
                 </div>
+
+                {howToError && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-rose-700">
+                        <span>មានបញ្ហាក្នុងការទាញទិន្នន័យ: {howToError}</span>
+                        <button type="button" onClick={() => loadHowToFromDb(true)} className="px-2.5 py-1 bg-rose-600 text-white rounded-lg text-[10px] font-black">ព្យាយាមម្តងទៀត</button>
+                    </div>
+                )}
 
                 {howToLoading && (!howToData.guides || howToData.guides.length === 0) && !howToData.videoUrl ? (
                     <div className="py-8 flex flex-col items-center justify-center text-slate-500 text-[12px] font-bold gap-2 bg-slate-50 rounded-xl border border-slate-200">
