@@ -1067,6 +1067,7 @@ export default function App() {
   };
 
   const [user, setUser] = useState(getInitialUser);
+  const [authReady, setAuthReady] = useState(() => Boolean(auth && auth.currentUser));
   
   const [language, setLanguage] = useState(() => localStorage.getItem('tp_app_lang') || 'kh');
 
@@ -1275,7 +1276,7 @@ useEffect(() => {
 
   useEffect(() => {
     const handleVisitorStats = async () => {
-      if (!db) return;
+      if (!db || !authReady) return;
       try {
         // ប្តូរទៅប្រើ sessionStorage ដើម្បីឲ្យរាល់ពេលចូល App (Reload/New Session) វានឹងរាប់ចំនួនអ្នកមើលថ្មី មិនមែនជាប់គាំងរហូតទេ
         const isAlreadyCounted = sessionStorage.getItem('tp_visitor_counted_session');
@@ -1311,30 +1312,41 @@ useEffect(() => {
       } catch (e) {}
     };
     handleVisitorStats();
-  }, [db]);
+  }, [db, authReady]);
 
   useEffect(() => {
-    const initAuth = async () => {
-      try {
-        if (!auth) throw new Error("Auth module not initialized");
-        await signInAnonymously(auth);
-      } catch (err) {}
-    };
-    initAuth();
-    
-    if (auth) {
-      const unsubscribe = onAuthStateChanged(auth, (currentUser) => { 
-          // Auth works in background, but we keep our persistent getInitialUser() ID 
-          // to guarantee the user's profile and image never disappear across sessions!
-      });
-      return () => unsubscribe();
+    if (!auth) {
+      setAuthReady(true);
+      return;
     }
+    let settled = false;
+    const markReady = () => {
+      if (!settled) {
+        settled = true;
+        setAuthReady(true);
+      }
+    };
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      if (currentUser) {
+        markReady();
+      } else {
+        signInAnonymously(auth).then(markReady).catch(() => {});
+      }
+    });
+    if (auth.currentUser) {
+      markReady();
+    } else {
+      signInAnonymously(auth).then(markReady).catch(() => {});
+    }
+    const offlineFallback = setTimeout(markReady, 4000);
+    return () => {
+      clearTimeout(offlineFallback);
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
-    if (!user) return;
-
-    if (!db) return;
+    if (!user || !db || !authReady) return;
 
     // ប្រព័ន្ធ Anti-Flicker ការពារមិនឲ្យ Firebase លុបទិន្នន័យ Local Storage ពេលកំពុងទាញយកទិន្នន័យថ្មី
     let firstTick = { locs: true, users: true, chats: true, targets: true };
@@ -1456,6 +1468,10 @@ useEffect(() => {
 const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_admin_data'), snap => {
   const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
   
+  if (data.length === 0 && snap.metadata?.fromCache) {
+      return;
+  }
+
   if (firstTick.locs) {
       firstTick.locs = false;
       // ការពារការលោតបាត់ទិន្នន័យមួយភ្លែត (Anti-Flicker Protection 100%)
@@ -1471,7 +1487,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   setTimeout(() => {
       try { localStorage.setItem('tp_cache_locations', JSON.stringify(data)); } catch(e){}
   }, 600);
-}, () => {});
+}, () => { setIsFetchingData(false); });
     
     // Listen to universal chat channels
     const unsubChats = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), snap => {
@@ -1553,7 +1569,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
                try { localStorage.setItem('tp_cache_regions', JSON.stringify(d)); } catch(e){}
            }, 800);
         }
-        else {
+        else if (!snap.metadata?.fromCache) {
            try { setDoc(configRef, { data: DEFAULT_REGIONS }, { merge: true }); } catch(e){}
            setDbRegions(DEFAULT_REGIONS);
         }
@@ -1638,11 +1654,11 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
         unsubProfile(); unsubAllUsers(); unsubLocations(); unsubChats(); 
         unsubLogs(); unsubActivity(); unsubNotif(); unsubFavs(); unsubConfig(); unsubTheme(); unsubStats(); unsubTargets(); unsubAppeals();
     };
-  }, [user]);
+  }, [user, authReady]);
 
   // Handle Contacts and Friend Requests Separately based on isAdmin Role
   useEffect(() => {
-    if (!user || !db) return;
+    if (!user || !db || !authReady) return;
     const targetRefId = isAdmin ? 'admin_ramit_fixed_uid' : user.uid;
     
     const unsubMyContacts = onSnapshot(collection(db, 'artifacts', appId, 'users', targetRefId, 'contacts'), snap => {
@@ -1654,7 +1670,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
     }, () => {});
     
     return () => { unsubMyContacts(); unsubFriendRequests(); };
-  }, [user, isAdmin, db, appId]);
+  }, [user, isAdmin, db, appId, authReady]);
 
   // Compute unread badge counts targeting user or admin
   const myNotifications = useMemo(() => {
@@ -1728,7 +1744,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   const myChatAvatar = isAdmin ? (usersList.find(u => u.id === 'admin_ramit_fixed_uid')?.avatar || profile?.avatar || 'https://cdn-icons-png.flaticon.com/512/149/149071.png') : profile?.avatar;
 
   useEffect(() => {
-      if (!db || !user || myChatId === 'guest_uid') return;
+      if (!db || !user || !authReady || myChatId === 'guest_uid') return;
       const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'calls'), where('targetId', '==', myChatId), where('status', '==', 'calling'));
       const unsub = onSnapshot(q, snapshot => {
           snapshot.docChanges().forEach(change => {
@@ -1742,7 +1758,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
           });
       }, (error) => { console.warn("Incoming call listener error:", error.code); });
       return () => unsub();
-  }, [db, user, myChatId]);
+  }, [db, user, myChatId, authReady]);
 
   const toggleMic = () => {
       if (localStreamRef.current) {
@@ -2701,7 +2717,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
                <InfoView 
                  locations={approvedLocations} searchQuery={searchQuery} favorites={favorites} toggleFavorite={toggleFavorite} 
                  onOpenLocation={handleOpenLocation} user={user} profile={profile} isAdmin={isAdmin} showToast={showToast} 
-                 db={db} appId={appId} setCurrentView={setCurrentView} dbRegions={dbRegions} gpsCoords={gpsCoords} 
+                 db={db} appId={appId} authReady={authReady} setCurrentView={setCurrentView} dbRegions={dbRegions} gpsCoords={gpsCoords} 
                  captureGps={handleGPS} setSearchQuery={setSearchQuery} isFetchingData={isFetchingData} onLogAction={logUserAction}
                  onOpenAddModal={() => {
                    setAddForm({ 
@@ -2722,7 +2738,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
                />
              </div>
            )}
-           {currentView === 'reports' && <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2"><ReportsView locations={approvedLocations} usersList={usersList} appStats={appStats} db={db} appId={appId} /></div>}
+           {currentView === 'reports' && <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2"><ReportsView locations={approvedLocations} usersList={usersList} appStats={appStats} db={db} appId={appId} authReady={authReady} /></div>}
            {currentView === 'chat' && (chatFeatureEnabled || isAdmin) && <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-0"><ChatView chats={chats} user={user} profile={profile} showToast={showToast} db={db} appId={appId} setCurrentView={setCurrentView} isAdmin={isAdmin} chatTargets={chatTargets} myContacts={myContacts} friendRequests={friendRequests} dbRegions={dbRegions} gpsStatus={gpsStatus} captureGps={handleGPS} gpsCoords={gpsCoords} usersList={usersList} activeChatUser={activeChatUser} setActiveChatUser={setActiveChatUser} isSoundMuted={isSoundMuted} setIsSoundMuted={setIsSoundMuted} startRealCall={startRealCall} /></div>}
            {currentView === 'chat' && !chatFeatureEnabled && !isAdmin && (
              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center pb-[calc(90px+env(safe-area-inset-bottom,20px))]">
@@ -2735,7 +2751,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
            {currentView === 'admin' && isAdmin && (
               <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2">
                 <AdminDashboard 
-                  locations={locations} setLocations={setLocations} pendingLocations={pendingLocations} usersList={usersList} cyberLogs={cyberLogs} activityLogs={activityLogs} notifications={notifications} chats={chats} dbRegions={dbRegions} setDbRegions={setDbRegions} db={db} appId={appId} showToast={showToast} setCurrentView={setCurrentView} setIsAdmin={setIsAdmin} chatTargets={chatTargets} setChatTargets={setChatTargets} appeals={appeals} setAppeals={setAppeals} cosmicTheme={cosmicTheme} setCosmicTheme={setCosmicTheme} customBg={customBg} setCustomBg={setCustomBg} appLogo={appLogo} setAppLogo={setAppLogo} gatewayBg={gatewayBg} setGatewayBg={setGatewayBg} chatFeatureEnabled={chatFeatureEnabled} setChatFeatureEnabled={setChatFeatureEnabled} boostModeEnabled={boostModeEnabled} setBoostModeEnabled={setBoostModeEnabled} boostFeatureRemoved={boostFeatureRemoved} setBoostFeatureRemoved={setBoostFeatureRemoved} homeBannerIcon={homeBannerIcon} setHomeBannerIcon={setHomeBannerIcon}
+                  locations={locations} setLocations={setLocations} pendingLocations={pendingLocations} usersList={usersList} cyberLogs={cyberLogs} activityLogs={activityLogs} notifications={notifications} chats={chats} dbRegions={dbRegions} setDbRegions={setDbRegions} db={db} appId={appId} authReady={authReady} showToast={showToast} setCurrentView={setCurrentView} setIsAdmin={setIsAdmin} chatTargets={chatTargets} setChatTargets={setChatTargets} appeals={appeals} setAppeals={setAppeals} cosmicTheme={cosmicTheme} setCosmicTheme={setCosmicTheme} customBg={customBg} setCustomBg={setCustomBg} appLogo={appLogo} setAppLogo={setAppLogo} gatewayBg={gatewayBg} setGatewayBg={setGatewayBg} chatFeatureEnabled={chatFeatureEnabled} setChatFeatureEnabled={setChatFeatureEnabled} boostModeEnabled={boostModeEnabled} setBoostModeEnabled={setBoostModeEnabled} boostFeatureRemoved={boostFeatureRemoved} setBoostFeatureRemoved={setBoostFeatureRemoved} homeBannerIcon={homeBannerIcon} setHomeBannerIcon={setHomeBannerIcon}
                 />
               </div>
            )}
@@ -3505,7 +3521,7 @@ const HomeView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite,
     </div>
   );
 };
-const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite, onOpenLocation, user, profile, isAdmin, showToast, db, appId, setCurrentView, dbRegions, gpsCoords, captureGps, onOpenAddModal, setSearchQuery, isFetchingData, onLogAction }) => {
+const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite, onOpenLocation, user, profile, isAdmin, showToast, db, appId, authReady = true, setCurrentView, dbRegions, gpsCoords, captureGps, onOpenAddModal, setSearchQuery, isFetchingData, onLogAction }) => {
   const [activeTab, setActiveTab] = useState('រតនមណ្ឌល');
   const [activeFilter, setActiveFilter] = useState('ទាំងអស់');
 
@@ -3514,7 +3530,7 @@ const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite,
   const [isLocating, setIsLocating] = useState(false);
 
   useEffect(() => {
-     if(db && appId) {
+     if(db && appId && authReady) {
          const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), (docSnap) => {
              if(docSnap.exists()) {
                  setHowToData(docSnap.data());
@@ -3524,7 +3540,7 @@ const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite,
          }, (err) => {});
          return () => unsub();
      }
-  }, [db, appId]);
+  }, [db, appId, authReady]);
 
   const filtered = useMemo(() => {
     return (locations || []).filter(l => {
@@ -3708,15 +3724,15 @@ return matchesLevel;
   );
 };
 
-const ReportsView = ({ locations = [], usersList = [], appStats = {}, db, appId }) => {
+const ReportsView = ({ locations = [], usersList = [], appStats = {}, db, appId, authReady = true }) => {
   const [adj, setAdj] = useState({ registeredBase: null, months: {} });
   useEffect(() => {
-    if (!db || !appId) return;
+    if (!db || !appId || !authReady) return;
     const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'report_adjust'), snap => {
       if (snap.exists()) setAdj({ registeredBase: null, months: {}, ...snap.data() });
     }, () => {});
     return () => unsub();
-  }, [db, appId]);
+  }, [db, appId, authReady]);
   
   const now = new Date();
   const currentYear = now.getFullYear();
@@ -5354,7 +5370,7 @@ const AdminLiveTrackerMap = ({ usersList }) => {
   );
 };
 
-const ReportEditor = ({ db, appId, showToast }) => {
+const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
   const khmerMonths = ['មករា','កុម្ភៈ','មីនា','មេសា','ឧសភា','មិថុនា','កក្កដា','សីហា','កញ្ញា','តុលា','វិច្ឆិកា','ធ្នូ'];
   const DEFAULTS = { 5: 5, 6: 50, 7: 203, 8: 802, 9: 12 };
   const year = new Date().getFullYear();
@@ -5364,7 +5380,7 @@ const ReportEditor = ({ db, appId, showToast }) => {
   const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
-    if (!db) return;
+    if (!db || !authReady) return;
     const u1 = onSnapshot(doc(db, 'artifacts', appId, 'public', 'stats'), s => { if (s.exists()) setStats(s.data()); }, () => {});
     const u2 = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'report_adjust'), s => {
       if (s.exists()) {
@@ -5375,7 +5391,7 @@ const ReportEditor = ({ db, appId, showToast }) => {
       }
     }, () => {});
     return () => { u1(); u2(); };
-  }, [db, appId]);
+  }, [db, appId, authReady]);
 
   const liveOf = (i) => stats?.monthly?.[`${year}-${String(i + 1).padStart(2, '0')}`] || 0;
   const baseOf = (i) => (months[i] !== undefined && months[i] !== '') ? Number(months[i]) : (DEFAULTS[i] || 0);
@@ -5463,7 +5479,7 @@ const ReportEditor = ({ db, appId, showToast }) => {
   );
 };
 
-const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], usersList = [], cyberLogs = [], activityLogs = [], notifications = [], chats = [], dbRegions, setDbRegions, db, appId, showToast, setCurrentView, setIsAdmin, chatTargets = [], setChatTargets, appeals = [], setAppeals, cosmicTheme, setCosmicTheme, customBg, setCustomBg, appLogo, setAppLogo, gatewayBg, setGatewayBg, chatFeatureEnabled, setChatFeatureEnabled, boostModeEnabled, setBoostModeEnabled, boostFeatureRemoved, setBoostFeatureRemoved, homeBannerIcon, setHomeBannerIcon }) => {
+const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], usersList = [], cyberLogs = [], activityLogs = [], notifications = [], chats = [], dbRegions, setDbRegions, db, appId, authReady = true, showToast, setCurrentView, setIsAdmin, chatTargets = [], setChatTargets, appeals = [], setAppeals, cosmicTheme, setCosmicTheme, customBg, setCustomBg, appLogo, setAppLogo, gatewayBg, setGatewayBg, chatFeatureEnabled, setChatFeatureEnabled, boostModeEnabled, setBoostModeEnabled, boostFeatureRemoved, setBoostFeatureRemoved, homeBannerIcon, setHomeBannerIcon }) => {
   const [activeTab, setActiveTab] = useState('data'); 
   const [sendMode, setSendMode] = useState('all');
   const [selectedMsgTargets, setSelectedMsgTargets] = useState([]);
@@ -5551,14 +5567,14 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   const [howToData, setHowToData] = useState({ guides: [], videoUrl: '' });
 
   useEffect(() => {
-      if (!db || !appId) return;
+      if (!db || !appId || !authReady) return;
       const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), (docSnap) => {
           if (docSnap.exists()) {
               setHowToData(docSnap.data());
           }
       }, (err) => {});
       return () => unsub();
-  }, [db, appId]);
+  }, [db, appId, authReady]);
 
   const [confirmAction, setConfirmAction] = useState(null);
   const [monitoringUser, setMonitoringUser] = useState(null);
@@ -6927,7 +6943,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
              </div>
           )}
 
-          {activeTab === 'report_edit' && <ReportEditor db={db} appId={appId} showToast={showToast} />}
+          {activeTab === 'report_edit' && <ReportEditor db={db} appId={appId} authReady={authReady} showToast={showToast} />}
           {activeTab === 'live_map' && (
              <div className="bg-slate-900 p-4 rounded-xl shadow-[0_0_30px_rgba(0,0,0,0.1)] border border-slate-800 animate-in fade-in duration-200">
                  <AdminLiveTrackerMap usersList={usersList} />
