@@ -6,7 +6,7 @@ import {
   Send, LogOut, Settings, Pin,
   LayoutGrid, ShieldAlert, TrendingUp, Phone, CheckCircle, ArrowLeft, 
   Globe, ArrowRight, Loader2, MapPin, Mic, Camera, X, Play, AlertOctagon, 
-  CheckCheck, Hexagon, GraduationCap, Pause, Copy, Check, Radio, Eye, Shield, Info, RefreshCw
+  CheckCheck, Hexagon, GraduationCap, Pause, Copy, Check, Radio, Eye, EyeOff, Shield, Info, RefreshCw
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import { 
@@ -1245,12 +1245,16 @@ export default function App() {
   // Trigger call flow based on amount of phone lines
   const triggerCallFlow = (location) => {
     const parsed = parseContactsList(location);
-    if (parsed.length === 0) return showToast('គ្មានលេខទូរស័ព្ទសម្រាប់ទំនាក់ទំនងឡើយ', 'error');
-    if (parsed.length === 1) {
-      logUserAction('action_call', 'Call ទូរស័ព្ទ', location.title || parsed[0].name, parsed[0].phone);
-      window.location.href = `tel:${parsed[0].phone}`;
+    const flatLines = parsed.flatMap(c => {
+      const list = (Array.isArray(c.phones) && c.phones.length > 0) ? c.phones : (c.phone ? [c.phone] : []);
+      return list.filter(Boolean).map(ph => ({ name: c.name, phone: ph }));
+    });
+    if (flatLines.length === 0) return showToast('គ្មានលេខទូរស័ព្ទសម្រាប់ទំនាក់ទំនងឡើយ', 'error');
+    if (flatLines.length === 1) {
+      logUserAction('action_call', 'Call ទូរស័ព្ទ', location.title || flatLines[0].name, flatLines[0].phone);
+      window.location.href = `tel:${flatLines[0].phone}`;
     } else {
-      setCallPickerState({ isOpen: true, title: location.title || 'ស្ថាប័ន', contacts: parsed });
+      setCallPickerState({ isOpen: true, title: location.title || 'ស្ថាប័ន', contacts: flatLines });
     }
   };
 
@@ -1275,6 +1279,7 @@ useEffect(() => {
       try {
         // ប្តូរទៅប្រើ sessionStorage ដើម្បីឲ្យរាល់ពេលចូល App (Reload/New Session) វានឹងរាប់ចំនួនអ្នកមើលថ្មី មិនមែនជាប់គាំងរហូតទេ
         const isAlreadyCounted = sessionStorage.getItem('tp_visitor_counted_session');
+        const statsRef = doc(db, 'artifacts', appId, 'public', 'stats');
         if (!isAlreadyCounted) {
           let isBoost = false;
           try {
@@ -1282,18 +1287,26 @@ useEffect(() => {
              if (themeSnap.exists() && themeSnap.data().boostModeEnabled) isBoost = true;
           } catch(e) {}
           
-          const statsRef = doc(db, 'artifacts', appId, 'public', 'stats');
           // ពេលបើកមុខងារ Boost នឹងលោតម្តង ១២ ទៅ ១៥នាក់។ តែបើបិទ គឺលោត ០ (បូក ១ ធម្មតា)
           let fakeInc = isBoost ? (Math.floor(Math.random() * 4) + 12) : 0; 
           
-          const _now = new Date();
-          const _monthKey = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}`;
           await setDoc(statsRef, { 
               visitorCount: increment(1),
-              fakeUsers: increment(fakeInc),
-              monthly: { [_monthKey]: increment(1) }
+              fakeUsers: increment(fakeInc)
           }, { merge: true });
           sessionStorage.setItem('tp_visitor_counted_session', 'true');
+        }
+
+        // រាប់ចូល +1 ក្នុង "អ្នកប្រើប្រាស់ទាំងអស់ + អ្នកចុចរំលង" ពេលអ្នកចុះឈ្មោះរួចហើយចូលមកប្រើប្រាស់ (មិនបូកចូលអ្នកចុះឈ្មោះថ្មីទេ)
+        const isG = localStorage.getItem('tp_is_guest') === 'true';
+        const isAdm = localStorage.getItem('tp_admin_session') === 'true';
+        const savedName = user?.uid ? localStorage.getItem(`tp_username_${user.uid}`) : '';
+        if (!isG && !isAdm && savedName && savedName !== 'ភ្ញៀវ' && !sessionStorage.getItem('tp_reg_entry_counted')) {
+          await setDoc(statsRef, { registeredEntryCount: increment(1) }, { merge: true });
+          sessionStorage.setItem('tp_reg_entry_counted', 'true');
+        } else if (isG && !isAdm && !sessionStorage.getItem('tp_guest_entry_counted')) {
+          await setDoc(statsRef, { guestSkipCount: increment(1) }, { merge: true });
+          sessionStorage.setItem('tp_guest_entry_counted', 'true');
         }
       } catch (e) {}
     };
@@ -2251,6 +2264,15 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
             timestamp: Date.now()
           }).catch(()=>{});
         })();
+
+        // ឡើង +1 ក្នុង "អ្នកចុះឈ្មោះប្រើប្រាស់" និង "អ្នកប្រើប្រាស់ទាំងអស់ + អ្នកចុចរំលង" តែពេលចុចចុះឈ្មោះដាក់ឈ្មោះប៉ុណ្ណោះ
+        if (!localStorage.getItem(`tp_reg_counted_${user.uid}`)) {
+          setDoc(doc(db, 'artifacts', appId, 'public', 'stats'), {
+            registeredNewCount: increment(1)
+          }, { merge: true }).catch(()=>{});
+          localStorage.setItem(`tp_reg_counted_${user.uid}`, 'true');
+        }
+        sessionStorage.setItem('tp_reg_entry_counted', 'true');
     }
     showToast('ចុះឈ្មោះគណនីបានជោគជ័យ!');
     setShowRegModal(false);
@@ -2268,6 +2290,12 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
            warnings: 0,
            role: 'user'
         });
+     }
+     if (db) {
+        setDoc(doc(db, 'artifacts', appId, 'public', 'stats'), {
+           guestSkipCount: increment(1)
+        }, { merge: true }).catch(()=>{});
+        sessionStorage.setItem('tp_guest_entry_counted', 'true');
      }
      setCurrentPage('app');
      setCurrentView('home');
@@ -2380,6 +2408,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
       let submitData = { 
         title: safeStr(addForm.title),
         image: addForm.image || '',
+        originalImage: addForm.image || '',
         coords: addForm.coords || null,
         mapUrl: safeStr(addForm.mapUrl),
         desc: safeStr(addForm.desc),
@@ -2453,7 +2482,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
       }
   };
 
-  const approvedLocations = useMemo(() => (locations || []).filter(l => l && l.status === 'approved'), [locations]);
+  const approvedLocations = useMemo(() => (locations || []).filter(l => l && l.status === 'approved' && !l.isHidden), [locations]);
   const pendingLocations = useMemo(() => (locations || []).filter(l => l && l.status === 'pending'), [locations]);
 
   // Strict Device Block & Account Ban Appeal interface overlay screen
@@ -3731,14 +3760,22 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
 }));
 
   const liveTotal = khmerMonths.reduce((sum, _, i) => sum + liveOf(i), 0);
-  const registeredTotal = BASE_REGISTERED_TOTAL + liveTotal;
+  const registeredBaseAndHistorical = BASE_REGISTERED_TOTAL + liveTotal;
+  const registeredNewCount = Number(appStats?.registeredNewCount || 0);
+  const guestSkipCount = Number(appStats?.guestSkipCount || 0);
+  const registeredEntryCount = Number(appStats?.registeredEntryCount || 0);
+
+  const registeredTotal = registeredBaseAndHistorical + registeredNewCount;
   const usersThisMonth = monthlyData[currentMonth].users;
-  const usersJuneToNow = monthlyData.slice(5, currentMonth + 1).reduce((s, m) => s + m.users, 0);
+  const usersJuneToNowBase = monthlyData.slice(5, currentMonth + 1).reduce((s, m) => s + m.users, 0);
+  const baseSkipUsers = Math.max(0, usersJuneToNowBase - registeredBaseAndHistorical);
+  const skipUsersTotal = baseSkipUsers + guestSkipCount;
+  const usersJuneToNow = usersJuneToNowBase + guestSkipCount + registeredNewCount + registeredEntryCount;
 
   const stats = [
     { label: 'អ្នកចុះឈ្មោះប្រើប្រាស់', count: registeredTotal, color: 'text-slate-800', desc: 'សរុបតាំងពីដើម' },
     { label: 'អ្នកប្រើប្រាស់ (ខែនេះ)', count: usersThisMonth, color: 'text-sky-500', desc: `ក្នុងខែទី ${currentMonth + 1}` },
-    { label: `អ្នកប្រើប្រាស់ទាំងអស់ (មិថុនា-${khmerMonths[currentMonth]})`, count: usersJuneToNow, color: 'text-indigo-600', desc: `ក្នុងឆ្នាំ ${currentYear}` },
+    { label: `អ្នកប្រើប្រាស់ទាំងអស់ (មិថុនា-${khmerMonths[currentMonth]}) + អ្នកចុចរំលង`, count: usersJuneToNow, subCount: `អ្នកចុចរំលង: ${skipUsersTotal}`, color: 'text-indigo-600', desc: `ក្នុងឆ្នាំ ${currentYear}` },
     { label: 'ទីតាំងសរុប', count: (locations || []).length, color: 'text-slate-800', desc: 'សរុបតាំងពីដើម' },
     { label: 'ទីតាំងបញ្ចូល (ខែនេះ)', count: locsThisMonth, color: 'text-[#10b981]', desc: `ក្នុងខែទី ${currentMonth + 1}` },
     { label: 'ទីតាំងបញ្ចូល (ឆ្នាំនេះ)', count: locsThisYear, color: 'text-rose-500', desc: `ក្នុងឆ្នាំ ${currentYear}` },
@@ -3755,6 +3792,9 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
            <div key={i} className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200 relative overflow-hidden flex flex-col justify-between min-h-[75px]">
               <p className="text-[10px] md:text-[11px] font-bold text-slate-500 leading-normal mb-1">{s.label}</p>
               <h3 className="text-xl md:text-2xl font-black mt-auto">{s.count}</h3>
+              {s.subCount && (
+                <p className="text-[10.5px] font-bold text-slate-600 mt-1">{s.subCount}</p>
+              )}
               <p className="text-[9px] text-slate-400 mt-0.5">{s.desc}</p>
            </div>
          ))}
@@ -5432,6 +5472,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   const [activityFilter, setActivityFilter] = useState('all');
   const [isRestoringActivity, setIsRestoringActivity] = useState(false);
   const [editingLoc, setEditingLoc] = useState(null);
+  const [showJsonContacts, setShowJsonContacts] = useState(false);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [selectedUsersForDelete, setSelectedUsersForDelete] = useState([]);
 
@@ -6161,6 +6202,19 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                            <Edit3 className="w-4 h-4" /> គូស Blur បិទបាំងភាពឯកជន (Draw to Blur)
                          </button>
                       )}
+                      {editingLoc.originalImage && (
+                         <button
+                           type="button"
+                           onClick={() => {
+                             setBlurModeActive(false);
+                             setEditingLoc({ ...editingLoc, image: editingLoc.originalImage });
+                             showToast('បាន Restore រូបភាពដើមមកវិញ ✅');
+                           }}
+                           className="mt-2 w-full py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-[12px] font-black flex items-center justify-center gap-1.5 transition-colors border border-amber-200 active:scale-95 shadow-sm"
+                         >
+                           <RefreshCw className="w-4 h-4" /> Restore Picture (រូបភាពដើម)
+                         </button>
+                      )}
                    </>
                 )}
               </div>
@@ -6170,38 +6224,174 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                  <textarea value={editingLoc.desc || ''} onChange={e=>setEditingLoc({...editingLoc, desc: e.target.value})} className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-[14.5px] outline-none h-24 resize-none font-medium text-slate-800"></textarea>
               </div>
 
-              <div>
-                 <div className="flex justify-between items-center mb-1">
-                    <label className="text-[11px] font-bold text-slate-500 uppercase">ព័ត៌មានទំនាក់ទំនង (JSON Editor)</label>
-                    {editingLoc._jsonError && <span className="text-[10px] font-black text-rose-500 bg-rose-50 border border-rose-100 px-2 py-0.5 rounded">{editingLoc._jsonError}</span>}
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
+                 <div className="flex justify-between items-center gap-2 flex-wrap border-b border-slate-200 pb-2">
+                    <label className="text-[11px] font-black text-slate-700 uppercase">ព័ត៌មានទំនាក់ទំនង</label>
+                    <div className="flex items-center gap-1.5">
+                       <button
+                         type="button"
+                         onClick={() => {
+                           const currentList = Array.isArray(editingLoc.contacts) ? editingLoc.contacts : [];
+                           const updated = [...currentList, { name: '', phones: [''] }];
+                           setEditingLoc({ ...editingLoc, contacts: updated, _rawContacts: JSON.stringify(updated, null, 2), _jsonError: '' });
+                         }}
+                         className="text-[10px] font-black text-white bg-[#0F2B5C] px-2.5 py-1 rounded-lg flex items-center gap-1 shadow-sm active:scale-95"
+                       >
+                         <Plus className="w-3.5 h-3.5" /> ថែមឈ្មោះ
+                       </button>
+                       <button
+                         type="button"
+                         onClick={() => setShowJsonContacts(v => !v)}
+                         className="text-[10px] font-black text-slate-600 bg-white border border-slate-300 px-2 py-1 rounded-lg"
+                       >
+                         {showJsonContacts ? 'បិទ JSON' : 'JSON Editor'}
+                       </button>
+                    </div>
                  </div>
-                 <textarea 
-                    value={editingLoc._rawContacts ?? ''} 
-                    onChange={e => {
-                       const val = e.target.value;
-                       let err = '';
-                       let parsed = editingLoc.contacts;
-                       try {
-                          parsed = JSON.parse(val);
-                       } catch(error) {
-                          err = '⚠️ ទម្រង់ JSON មិនត្រឹមត្រូវ';
-                       }
-                       setEditingLoc({
-                          ...editingLoc, 
-                          _rawContacts: val, 
-                          contacts: parsed,
-                          _jsonError: err
-                       });
-                    }} 
-                    className="w-full bg-[#1e1e1e] text-[#d4d4d4] border border-slate-700 rounded-xl p-3 text-[13px] font-mono h-48 outline-none focus:border-[#38BDF8] focus:ring-2 focus:ring-sky-500/20"
-                    spellCheck="false"
-                 ></textarea>
+
+                 {!showJsonContacts ? (
+                    <div className="space-y-3">
+                       {(Array.isArray(editingLoc.contacts) ? editingLoc.contacts : []).map((contact, pIdx) => {
+                          const phonesArr = Array.isArray(contact.phones) && contact.phones.length > 0
+                            ? contact.phones
+                            : (contact.phone ? String(contact.phone).split(/[\n,;/]+/).map(s => s.trim()).filter(Boolean) : ['']);
+                          const updateContacts = (nextContacts) => {
+                            setEditingLoc({
+                              ...editingLoc,
+                              contacts: nextContacts,
+                              _rawContacts: JSON.stringify(nextContacts, null, 2),
+                              _jsonError: ''
+                            });
+                          };
+                          return (
+                            <div key={pIdx} className="bg-white p-3 rounded-xl border border-slate-200 space-y-2.5 relative">
+                               {(editingLoc.contacts || []).length > 1 && (
+                                 <button
+                                   type="button"
+                                   onClick={() => {
+                                     const next = [...(editingLoc.contacts || [])];
+                                     next.splice(pIdx, 1);
+                                     updateContacts(next);
+                                   }}
+                                   className="absolute top-2 right-2 text-rose-500 bg-rose-50 p-1.5 rounded-lg border border-rose-100"
+                                 >
+                                   <Trash2 className="w-3.5 h-3.5" />
+                                 </button>
+                               )}
+                               <div className={(editingLoc.contacts || []).length > 1 ? 'pr-8' : ''}>
+                                  <label className="text-[10px] font-black text-slate-500 block mb-1">ឈ្មោះ {pIdx + 1}</label>
+                                  <input
+                                    type="text"
+                                    value={contact.name || ''}
+                                    onChange={e => {
+                                      const next = [...(editingLoc.contacts || [])];
+                                      next[pIdx] = { ...next[pIdx], name: e.target.value, phones: phonesArr };
+                                      updateContacts(next);
+                                    }}
+                                    placeholder="ឧ: រ៉ាមីត..."
+                                    className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-[13px] font-bold text-slate-800 outline-none"
+                                  />
+                               </div>
+                               <div className="bg-slate-50 p-2 rounded-lg border border-slate-100 space-y-1.5">
+                                  <div className="flex justify-between items-center">
+                                     <span className="text-[10px] font-black text-slate-500">លេខទូរស័ព្ទ ({phonesArr.length})</span>
+                                     <button
+                                       type="button"
+                                       onClick={() => {
+                                         const next = [...(editingLoc.contacts || [])];
+                                         next[pIdx] = { ...next[pIdx], phones: [...phonesArr, ''] };
+                                         updateContacts(next);
+                                       }}
+                                       className="text-[9.5px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded flex items-center gap-0.5"
+                                     >
+                                       <Plus className="w-3 h-3" /> ថែមលេខ
+                                     </button>
+                                  </div>
+                                  {phonesArr.map((ph, phIdx) => (
+                                    <div key={phIdx} className="flex gap-1.5">
+                                      <input
+                                        type="tel"
+                                        value={ph}
+                                        onChange={e => {
+                                          const nextPhones = [...phonesArr];
+                                          nextPhones[phIdx] = e.target.value;
+                                          const next = [...(editingLoc.contacts || [])];
+                                          next[pIdx] = { ...next[pIdx], phones: nextPhones, phone: nextPhones[0] || '' };
+                                          updateContacts(next);
+                                        }}
+                                        placeholder="លេខទូរស័ព្ទ..."
+                                        className="flex-1 bg-white border border-slate-200 rounded-lg p-2 text-[13px] font-bold text-slate-800 outline-none"
+                                      />
+                                      {phonesArr.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextPhones = [...phonesArr];
+                                            nextPhones.splice(phIdx, 1);
+                                            const next = [...(editingLoc.contacts || [])];
+                                            next[pIdx] = { ...next[pIdx], phones: nextPhones, phone: nextPhones[0] || '' };
+                                            updateContacts(next);
+                                          }}
+                                          className="px-2 bg-rose-50 text-rose-500 border border-rose-100 rounded-lg"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                               </div>
+                            </div>
+                          );
+                       })}
+                    </div>
+                 ) : (
+                    <div>
+                       {editingLoc._jsonError && <span className="text-[10px] font-black text-rose-500 bg-rose-50 border border-rose-100 px-2 py-0.5 rounded block mb-1">{editingLoc._jsonError}</span>}
+                       <textarea 
+                          value={editingLoc._rawContacts ?? ''} 
+                          onChange={e => {
+                             const val = e.target.value;
+                             let err = '';
+                             let parsed = editingLoc.contacts;
+                             try {
+                                parsed = JSON.parse(val);
+                             } catch(error) {
+                                err = '⚠️ ទម្រង់ JSON មិនត្រឹមត្រូវ';
+                             }
+                             setEditingLoc({
+                                ...editingLoc, 
+                                _rawContacts: val, 
+                                contacts: parsed,
+                                _jsonError: err
+                             });
+                          }} 
+                          className="w-full bg-[#1e1e1e] text-[#d4d4d4] border border-slate-700 rounded-xl p-3 text-[13px] font-mono h-48 outline-none focus:border-[#38BDF8] focus:ring-2 focus:ring-sky-500/20"
+                          spellCheck="false"
+                       ></textarea>
+                    </div>
+                 )}
               </div>
             </div>
 
             <div className="p-3 border-t border-slate-100 shrink-0 bg-slate-50 flex gap-2">
-                <button onClick={() => { setEditingLoc(null); setBlurModeActive(false); }} className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold text-[13px] active:scale-95 transition-all border border-slate-200">បោះបង់</button>
+                <button onClick={() => { setEditingLoc(null); setBlurModeActive(false); setShowJsonContacts(false); }} className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold text-[13px] active:scale-95 transition-all border border-slate-200">បោះបង់</button>
                 <button onClick={async () => {
+                   if (editingLoc._jsonError) {
+                      return showToast('ទម្រង់ JSON មិនត្រឹមត្រូវ សូមពិនិត្យម្តងទៀត!', 'error');
+                   }
+                   const cleanContacts = (Array.isArray(editingLoc.contacts) ? editingLoc.contacts : []).map(c => {
+                      const phs = Array.isArray(c?.phones)
+                        ? c.phones.map(p => safeStr(p).trim()).filter(Boolean)
+                        : (c?.phone ? String(c.phone).split(/[\n,;/]+/).map(p => p.trim()).filter(Boolean) : []);
+                      return {
+                         name: safeStr(c?.name || c?.role).trim(),
+                         phones: phs,
+                         phone: phs[0] || ''
+                      };
+                   }).filter(c => c.name || c.phones.length > 0);
+                   const firstPhone = cleanContacts[0]?.phones?.[0] || '';
+                   const firstRole = cleanContacts[0]?.name || '';
+                   const preservedOriginalImage = editingLoc.originalImage || editingLoc.image || '';
                    if (db) {
                       await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_admin_data', editingLoc.id), {
                          title: editingLoc.title,
@@ -6210,12 +6400,32 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                          commune: editingLoc.commune,
                          village: editingLoc.village,
                          image: editingLoc.image,
+                         originalImage: preservedOriginalImage,
                          desc: editingLoc.desc,
-                         contacts: editingLoc.contacts
+                         contacts: cleanContacts,
+                         role: firstRole,
+                         phone: firstPhone
                       }).catch(()=>{});
+                      if (typeof setLocations === 'function') {
+                         setLocations(prev => (prev || []).map(l => l && l.id === editingLoc.id ? {
+                            ...l,
+                            title: editingLoc.title,
+                            category: editingLoc.category,
+                            district: editingLoc.district,
+                            commune: editingLoc.commune,
+                            village: editingLoc.village,
+                            image: editingLoc.image,
+                            originalImage: preservedOriginalImage,
+                            desc: editingLoc.desc,
+                            contacts: cleanContacts,
+                            role: firstRole,
+                            phone: firstPhone
+                         } : l));
+                      }
                       showToast('បានរក្សាទុកការកែប្រែដោយជោគជ័យ ✅');
                    }
                    setEditingLoc(null);
+                   setShowJsonContacts(false);
                 }} className="flex-1 py-3 bg-[#0F2B5C] text-white rounded-xl font-black text-[13px] shadow-md active:scale-95 transition-all">រក្សាទុក</button>
             </div>
           </div>
@@ -7111,17 +7321,42 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                  locations.filter(l=>l && l.status==='approved' && l.district === 'រតនមណ្ឌល').map(loc => {
                                    if (!loc) return null;
                                    const displayTitle = safeStr(loc.title);
+                                   const normalizedContacts = parseContactsList(loc).map(c => ({ name: c.name, phones: c.phones }));
+                                   const openEdit = () => {
+                                     setShowJsonContacts(false);
+                                     setEditingLoc({
+                                       ...loc,
+                                       originalImage: loc.originalImage || loc.image || '',
+                                       contacts: normalizedContacts.length > 0 ? normalizedContacts : [{ name: '', phones: [''] }],
+                                       _rawContacts: JSON.stringify(normalizedContacts, null, 2),
+                                       _jsonError: ''
+                                     });
+                                   };
+                                   const toggleHideLoc = async () => {
+                                     const nextHidden = !loc.isHidden;
+                                     if (db) await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_admin_data', loc.id), { isHidden: nextHidden }).catch(()=>{});
+                                     if (typeof setLocations === 'function') {
+                                       setLocations(prev => (prev || []).map(x => x && x.id === loc.id ? { ...x, isHidden: nextHidden } : x));
+                                     }
+                                     showToast(nextHidden ? 'បានបិទទិន្នន័យមិនឲ្យបង្ហាញក្នុង App ✅' : 'បានបើកទិន្នន័យឲ្យបង្ហាញក្នុង App វិញ ✅');
+                                   };
                                    return (
-                                   <div key={loc.id} className="flex justify-between items-center p-2 bg-white rounded-lg border border-slate-200 shadow-sm">
-                                      <div className="flex items-center gap-2">
+                                   <div key={loc.id} className={`flex justify-between items-center p-2 rounded-lg border shadow-sm ${loc.isHidden ? 'bg-slate-100 border-slate-300 opacity-75' : 'bg-white border-slate-200'}`}>
+                                      <div className="flex items-center gap-2 min-w-0">
                                          <img src={loc.image} className="w-10 aspect-[16/10] object-cover rounded-md border border-slate-200 shrink-0" alt="loc"/>
-                                         <div>
-                                            <p className="text-[11.5px] font-black text-[#0F2B5C] line-clamp-1">{displayTitle}</p>
+                                         <div className="min-w-0">
+                                            <p className="text-[11.5px] font-black text-[#0F2B5C] line-clamp-1">
+                                              {displayTitle}
+                                              {loc.isHidden && <span className="ml-1 text-[9px] text-rose-500 font-bold">(បានបិទ)</span>}
+                                            </p>
                                             <p className="text-[9px] text-slate-500 font-bold mt-0.5">{safeStr(loc.commune)} • {safeStr(loc.village)}</p>
                                          </div>
                                       </div>
                                       <div className="flex gap-1 shrink-0">
-                                         <button onClick={()=>setEditingLoc({...loc, _rawContacts: JSON.stringify(loc.contacts || [], null, 2)})} className="p-1 bg-amber-50 text-amber-600 rounded-md border border-amber-100"><Edit3 className="w-3 h-3"/></button>
+                                         <button onClick={toggleHideLoc} title={loc.isHidden ? 'បើកបង្ហាញវិញ' : 'បិទការបង្ហាញ'} className={`p-1 rounded-md border ${loc.isHidden ? 'bg-slate-200 text-slate-600 border-slate-300' : 'bg-emerald-50 text-emerald-600 border-emerald-200'}`}>
+                                            {loc.isHidden ? <EyeOff className="w-3 h-3"/> : <Eye className="w-3 h-3"/>}
+                                         </button>
+                                         <button onClick={openEdit} className="p-1 bg-amber-50 text-amber-600 rounded-md border border-amber-100"><Edit3 className="w-3 h-3"/></button>
                                          <button onClick={()=>confirmDeleteLocation(loc.id)} className="p-1 bg-rose-50 text-rose-600 rounded-md border border-rose-100"><Trash2 className="w-3 h-3"/></button>
                                       </div>
                                    </div>
@@ -7136,17 +7371,42 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                  locations.filter(l=>l && l.status==='approved' && l.district !== 'រតនមណ្ឌល').map(loc => {
                                    if (!loc) return null;
                                    const displayTitle = safeStr(loc.title);
+                                   const normalizedContacts = parseContactsList(loc).map(c => ({ name: c.name, phones: c.phones }));
+                                   const openEdit = () => {
+                                     setShowJsonContacts(false);
+                                     setEditingLoc({
+                                       ...loc,
+                                       originalImage: loc.originalImage || loc.image || '',
+                                       contacts: normalizedContacts.length > 0 ? normalizedContacts : [{ name: '', phones: [''] }],
+                                       _rawContacts: JSON.stringify(normalizedContacts, null, 2),
+                                       _jsonError: ''
+                                     });
+                                   };
+                                   const toggleHideLoc = async () => {
+                                     const nextHidden = !loc.isHidden;
+                                     if (db) await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_admin_data', loc.id), { isHidden: nextHidden }).catch(()=>{});
+                                     if (typeof setLocations === 'function') {
+                                       setLocations(prev => (prev || []).map(x => x && x.id === loc.id ? { ...x, isHidden: nextHidden } : x));
+                                     }
+                                     showToast(nextHidden ? 'បានបិទទិន្នន័យមិនឲ្យបង្ហាញក្នុង App ✅' : 'បានបើកទិន្នន័យឲ្យបង្ហាញក្នុង App វិញ ✅');
+                                   };
                                    return (
-                                   <div key={loc.id} className="flex justify-between items-center p-2 bg-white rounded-lg border border-slate-200 shadow-sm">
-                                      <div className="flex items-center gap-2">
+                                   <div key={loc.id} className={`flex justify-between items-center p-2 rounded-lg border shadow-sm ${loc.isHidden ? 'bg-slate-100 border-slate-300 opacity-75' : 'bg-white border-slate-200'}`}>
+                                      <div className="flex items-center gap-2 min-w-0">
                                          <img src={loc.image} className="w-10 aspect-[16/10] object-cover rounded-md border border-slate-200 shrink-0" alt="loc"/>
-                                         <div>
-                                            <p className="text-[11.5px] font-black text-[#0F2B5C] line-clamp-1">{displayTitle}</p>
+                                         <div className="min-w-0">
+                                            <p className="text-[11.5px] font-black text-[#0F2B5C] line-clamp-1">
+                                              {displayTitle}
+                                              {loc.isHidden && <span className="ml-1 text-[9px] text-rose-500 font-bold">(បានបិទ)</span>}
+                                            </p>
                                             <p className="text-[9px] text-slate-500 font-bold mt-0.5">{safeStr(loc.district)}</p>
                                          </div>
                                       </div>
                                       <div className="flex gap-1 shrink-0">
-                                         <button onClick={()=>setEditingLoc({...loc, _rawContacts: JSON.stringify(loc.contacts || [], null, 2)})} className="p-1 bg-amber-50 text-amber-600 rounded-md border border-amber-100"><Edit3 className="w-3 h-3"/></button>
+                                         <button onClick={toggleHideLoc} title={loc.isHidden ? 'បើកបង្ហាញវិញ' : 'បិទការបង្ហាញ'} className={`p-1 rounded-md border ${loc.isHidden ? 'bg-slate-200 text-slate-600 border-slate-300' : 'bg-emerald-50 text-emerald-600 border-emerald-200'}`}>
+                                            {loc.isHidden ? <EyeOff className="w-3 h-3"/> : <Eye className="w-3 h-3"/>}
+                                         </button>
+                                         <button onClick={openEdit} className="p-1 bg-amber-50 text-amber-600 rounded-md border border-amber-100"><Edit3 className="w-3 h-3"/></button>
                                          <button onClick={()=>confirmDeleteLocation(loc.id)} className="p-1 bg-rose-50 text-rose-600 rounded-md border border-rose-100"><Trash2 className="w-3 h-3"/></button>
                                       </div>
                                    </div>
@@ -7194,7 +7454,7 @@ const LocationCard = ({ location, isFavorite, onToggleFavorite, onClick }) => {
                <div className="mb-2 space-y-1">
                  {contactLines.slice(0, 1).map((c, i) => (
                     <div key={i} className="text-[11.5px] font-medium truncate text-slate-800">
-                       👤 {safeStr(c.name)}: <span className="font-bold ml-1 text-sky-600">{safeStr(c.phone)}</span>
+                       👤 {safeStr(c.name)}: <span className="font-bold ml-1 text-sky-600">{(c.phones && c.phones.length > 0 ? c.phones : [c.phone]).filter(Boolean).join(' / ')}</span>
                     </div>
                  ))}
                </div>
@@ -7246,23 +7506,32 @@ const LocationDetailModal = ({ location, onClose, favorites = {}, toggleFavorite
              </div>
              
              <div className="p-3 rounded-xl border space-y-2.5 shadow-sm bg-slate-50 border-slate-200">
-                <span className={`text-[10px] font-black uppercase tracking-widest block ${theme.icon}`}>បញ្ជីខ្សែទូរស័ព្ទទាក់ទង ({contactLines.length})</span>
+                <span className={`text-[10px] font-black uppercase tracking-widest block ${theme.icon}`}>បញ្ជីខ្សែទូរស័ព្ទទាក់ទង ({contactLines.reduce((sum, c) => sum + ((c.phones && c.phones.length > 0) ? c.phones.length : (c.phone ? 1 : 0)), 0)})</span>
                 <div className="space-y-2">
-                   {contactLines.map((c, i) => (
-                      <div key={i} className="flex justify-between items-center bg-white p-2.5 rounded-xl border border-slate-200 shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
-                         <div>
-                            <span className="text-[13.5px] font-bold block leading-none text-slate-800">{safeStr(c.name)}</span>
-                            <span className="text-[11.5px] font-bold tracking-wider mt-1 block text-sky-600">{safeStr(c.phone)}</span>
+                   {contactLines.map((c, i) => {
+                      const phonesList = (Array.isArray(c.phones) && c.phones.length > 0)
+                        ? c.phones.filter(Boolean)
+                        : (c.phone ? [c.phone] : []);
+                      return (
+                      <div key={i} className="bg-white p-2.5 rounded-xl border border-slate-200 shadow-[0_2px_4px_rgba(0,0,0,0.02)] space-y-1.5">
+                         <span className="text-[13.5px] font-black block leading-tight text-slate-800">{safeStr(c.name)}</span>
+                         <div className="space-y-1.5">
+                            {phonesList.map((ph, phIdx) => (
+                               <div key={phIdx} className="flex justify-between items-center bg-slate-50/70 px-2.5 py-1.5 rounded-lg border border-slate-100">
+                                  <span className="text-[12px] font-bold tracking-wider text-sky-600">{safeStr(ph)}</span>
+                                  <a 
+                                    href={`tel:${ph}`}
+                                    onClick={() => onLogAction && onLogAction('action_call', 'Call ទូរស័ព្ទ', `${displayTitle} - ${safeStr(c.name)}`, ph)}
+                                    className={`w-8 h-8 rounded-full flex items-center justify-center shadow-sm border active:scale-90 transition-transform ${theme.solid}`}
+                                  >
+                                     <Phone className="w-3.5 h-3.5"/>
+                                  </a>
+                               </div>
+                            ))}
                          </div>
-                         <a 
-                           href={`tel:${c.phone}`}
-                           onClick={() => onLogAction && onLogAction('action_call', 'Call ទូរស័ព្ទ', `${displayTitle} - ${safeStr(c.name)}`, c.phone)}
-                           className={`w-9 h-9 rounded-full flex items-center justify-center shadow-sm border active:scale-90 transition-transform ${theme.solid}`}
-                         >
-                            <Phone className="w-4 h-4"/>
-                         </a>
                       </div>
-                   ))}
+                      );
+                   })}
                 </div>
              </div>
 
