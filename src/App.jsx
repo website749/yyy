@@ -29,6 +29,7 @@ import {
   query,
   where,
   getDoc,
+  getDocFromServer,
   enableIndexedDbPersistence
 } from 'firebase/firestore';
 import { 
@@ -1561,17 +1562,24 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
     
     // Fetch regions map
     const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions');
-    const unsubConfig = onSnapshot(configRef, (snap) => {
-        if(snap.exists() && snap.data().data) {
+    const unsubConfig = onSnapshot(configRef, async (snap) => {
+        if (snap.exists() && snap.data()?.data) {
            const d = snap.data().data;
            setDbRegions(d);
-           setTimeout(() => {
-               try { localStorage.setItem('tp_cache_regions', JSON.stringify(d)); } catch(e){}
-           }, 800);
+           try { localStorage.setItem('tp_cache_regions', JSON.stringify(d)); } catch(e){}
         }
-        else if (!snap.metadata?.fromCache) {
-           try { setDoc(configRef, { data: DEFAULT_REGIONS }, { merge: true }); } catch(e){}
-           setDbRegions(DEFAULT_REGIONS);
+        else if (!snap.exists() && !snap.metadata?.fromCache) {
+           try {
+              const serverSnap = await getDocFromServer(configRef).catch(() => null);
+              if (serverSnap && serverSnap.exists() && serverSnap.data()?.data) {
+                 const sd = serverSnap.data().data;
+                 setDbRegions(sd);
+                 try { localStorage.setItem('tp_cache_regions', JSON.stringify(sd)); } catch(e){}
+              } else if (serverSnap && !serverSnap.exists()) {
+                 await setDoc(configRef, { data: DEFAULT_REGIONS }, { merge: true });
+                 setDbRegions(DEFAULT_REGIONS);
+              }
+           } catch(e){}
         }
     }, (error) => {
         // FIXED: Do NOT reset to default if there is a permission error or offline issue
@@ -5564,17 +5572,90 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
       setBlurModeActive(false);
   };
 
-  const [howToData, setHowToData] = useState({ guides: [], videoUrl: '' });
+  const [howToData, setHowToData] = useState(() => {
+      try {
+          const cached = localStorage.getItem('tp_cache_how_to_use');
+          if (cached) {
+              const parsed = JSON.parse(cached);
+              return {
+                  guides: Array.isArray(parsed?.guides) ? parsed.guides : [],
+                  videoUrl: safeStr(parsed?.videoUrl)
+              };
+          }
+      } catch(e) {}
+      return { guides: [], videoUrl: '' };
+  });
+  const [howToLoaded, setHowToLoaded] = useState(false);
+  const [howToLoading, setHowToLoading] = useState(false);
+  const [isSavingHowTo, setIsSavingHowTo] = useState(false);
+  const howToDirtyRef = useRef(false);
+
+  const normalizeHowToPayload = (raw) => ({
+      guides: Array.isArray(raw?.guides) ? raw.guides.map(g => ({
+          title: safeStr(g?.title),
+          text: safeStr(g?.text),
+          image: safeStr(g?.image)
+      })) : [],
+      videoUrl: safeStr(raw?.videoUrl)
+  });
+
+  const loadHowToFromDb = async (force = false) => {
+      if (!db || !appId || !authReady) return;
+      setHowToLoading(true);
+      try {
+          const howToRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use');
+          let snap = null;
+          try {
+              snap = await getDocFromServer(howToRef);
+          } catch (serverErr) {
+              snap = await getDoc(howToRef);
+          }
+          if (snap && snap.exists()) {
+              const normalized = normalizeHowToPayload(snap.data());
+              try { localStorage.setItem('tp_cache_how_to_use', JSON.stringify(normalized)); } catch(e) {}
+              if (!howToDirtyRef.current || force) {
+                  setHowToData(normalized);
+                  if (force) howToDirtyRef.current = false;
+              }
+              setHowToLoaded(true);
+          } else if (snap && !snap.metadata?.fromCache) {
+              setHowToLoaded(true);
+          }
+      } catch (err) {
+          // Keep cached data if network fetch fails
+      } finally {
+          setHowToLoading(false);
+      }
+  };
 
   useEffect(() => {
       if (!db || !appId || !authReady) return;
-      const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), (docSnap) => {
+      loadHowToFromDb(false);
+      const howToRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use');
+      const unsub = onSnapshot(howToRef, (docSnap) => {
           if (docSnap.exists()) {
-              setHowToData(docSnap.data());
+              const normalized = normalizeHowToPayload(docSnap.data());
+              try { localStorage.setItem('tp_cache_how_to_use', JSON.stringify(normalized)); } catch(e) {}
+              if (!howToDirtyRef.current) {
+                  setHowToData(normalized);
+              }
+              setHowToLoaded(true);
+              setHowToLoading(false);
+          } else if (!docSnap.metadata?.fromCache) {
+              setHowToLoaded(true);
+              setHowToLoading(false);
           }
-      }, (err) => {});
+      }, (err) => {
+          setHowToLoading(false);
+      });
       return () => unsub();
   }, [db, appId, authReady]);
+
+  useEffect(() => {
+      if (activeTab === 'how_to' && authReady && !howToDirtyRef.current) {
+          loadHowToFromDb(false);
+      }
+  }, [activeTab, authReady]);
 
   const [confirmAction, setConfirmAction] = useState(null);
   const [monitoringUser, setMonitoringUser] = useState(null);
@@ -5868,78 +5949,125 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
       } catch (err) {}
   };
 
+  const [isSavingRegion, setIsSavingRegion] = useState(false);
+
+  const fetchLatestRegionsData = async () => {
+      const fallback = dbRegions && typeof dbRegions === 'object' ? dbRegions : DEFAULT_REGIONS;
+      if (!db || !appId) return fallback;
+      const regionsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions');
+      try {
+          const serverSnap = await getDocFromServer(regionsRef);
+          if (serverSnap.exists() && serverSnap.data()?.data) {
+              return serverSnap.data().data;
+          }
+      } catch (serverErr) {
+          try {
+              const cacheSnap = await getDoc(regionsRef);
+              if (cacheSnap.exists() && cacheSnap.data()?.data) {
+                  return cacheSnap.data().data;
+              }
+          } catch (cacheErr) {}
+      }
+      return fallback;
+  };
+
   const handleAddCommune = async (e) => {
      e.preventDefault();
-     if(!newCommune.trim()) return;
-     const currentData = (dbRegions && dbRegions["រតនមណ្ឌល"]) || {};
-     if(currentData[newCommune]) return showToast('ឃុំនេះមានរួចហើយ!', 'error');
-     const updated = { ...dbRegions, "រតនមណ្ឌល": { ...currentData, [newCommune]: [] } };
-     if (typeof setDbRegions === 'function') setDbRegions(updated);
-     
-     if (db) {
-         try {
-             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions'), { data: updated }, { merge: true });
-             showToast('បន្ថែមឃុំ និងរក្សាទុកក្នុង Database ជោគជ័យ ✅');
-             setNewCommune('');
-         } catch(err) {
-             showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
+     const cleanCommune = newCommune.trim();
+     if (!cleanCommune || isSavingRegion) return;
+     setIsSavingRegion(true);
+     try {
+         const latestRegions = await fetchLatestRegionsData();
+         const currentData = (latestRegions && latestRegions["រតនមណ្ឌល"]) ? { ...latestRegions["រតនមណ្ឌល"] } : {};
+         if (Object.prototype.hasOwnProperty.call(currentData, cleanCommune)) {
+             return showToast('ឃុំនេះមានរួចហើយ!', 'error');
          }
+         const updated = { ...latestRegions, "រតនមណ្ឌល": { ...currentData, [cleanCommune]: [] } };
+         if (db) {
+             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions'), { data: updated }, { merge: true });
+         }
+         if (typeof setDbRegions === 'function') setDbRegions(updated);
+         try { localStorage.setItem('tp_cache_regions', JSON.stringify(updated)); } catch(err) {}
+         showToast('បន្ថែមឃុំ និងរក្សាទុកក្នុង Database ជោគជ័យ ✅');
+         setNewCommune('');
+     } catch(err) {
+         showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
+     } finally {
+         setIsSavingRegion(false);
      }
   };
 
   const handleAddVillage = async (e) => {
      e.preventDefault();
-     if(!selectedCommune || !newVillage.trim()) return showToast('សូមជ្រើសរើសឃុំសិន', 'error');
-     const currentData = (dbRegions && dbRegions["រតនមណ្ឌល"]) || {};
-     const currentVillages = currentData[selectedCommune] || [];
-     if(currentVillages.includes(newVillage)) return showToast('ភូមិនេះមានរួចហើយ!', 'error');
-     const updated = { ...dbRegions, "រតនមណ្ឌល": { ...currentData, [selectedCommune]: [...currentVillages, newVillage] } };
-     if (typeof setDbRegions === 'function') setDbRegions(updated);
-     
-     if (db) {
-         try {
-             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions'), { data: updated }, { merge: true });
-             showToast('បន្ថែមភូមិ និងរក្សាទុកក្នុង Database ជោគជ័យ ✅');
-             setNewVillage('');
-         } catch(err) {
-             showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
+     const cleanVillage = newVillage.trim();
+     if (!selectedCommune || !cleanVillage) return showToast('សូមជ្រើសរើសឃុំ និងវាយឈ្មោះភូមិសិន', 'error');
+     if (isSavingRegion) return;
+     setIsSavingRegion(true);
+     try {
+         const latestRegions = await fetchLatestRegionsData();
+         const currentData = (latestRegions && latestRegions["រតនមណ្ឌល"]) ? { ...latestRegions["រតនមណ្ឌល"] } : {};
+         const currentVillages = Array.isArray(currentData[selectedCommune]) ? [...currentData[selectedCommune]] : [];
+         if (currentVillages.includes(cleanVillage)) {
+             return showToast('ភូមិនេះមានរួចហើយ!', 'error');
          }
+         const updated = { ...latestRegions, "រតនមណ្ឌល": { ...currentData, [selectedCommune]: [...currentVillages, cleanVillage] } };
+         if (db) {
+             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions'), { data: updated }, { merge: true });
+         }
+         if (typeof setDbRegions === 'function') setDbRegions(updated);
+         try { localStorage.setItem('tp_cache_regions', JSON.stringify(updated)); } catch(err) {}
+         showToast('បន្ថែមភូមិ និងរក្សាទុកក្នុង Database ជោគជ័យ ✅');
+         setNewVillage('');
+     } catch(err) {
+         showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
+     } finally {
+         setIsSavingRegion(false);
      }
   };
 
   const handleDeleteCommune = (cName) => {
      openConfirm("បញ្ជាក់ការលុប", `តើអ្នកពិតជាចង់លុបឃុំ ${cName} មែនទេ?`, async () => {
-         const currentData = dbRegions && dbRegions["រតនមណ្ឌល"] ? { ...dbRegions["រតនមណ្ឌល"] } : {};
-         delete currentData[cName];
-         const updatedRegions = { ...dbRegions, "រតនមណ្ឌល": currentData };
-         if (typeof setDbRegions === 'function') setDbRegions(updatedRegions);
-         
-         if (db) {
-             try {
+         if (isSavingRegion) return;
+         setIsSavingRegion(true);
+         try {
+             const latestRegions = await fetchLatestRegionsData();
+             const currentData = latestRegions && latestRegions["រតនមណ្ឌល"] ? { ...latestRegions["រតនមណ្ឌល"] } : {};
+             delete currentData[cName];
+             const updatedRegions = { ...latestRegions, "រតនមណ្ឌល": currentData };
+             if (db) {
                  await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions'), { data: updatedRegions }, { merge: true });
-                 showToast('លុបឃុំចេញពី Database ជោគជ័យ ✅');
-             } catch(err) {
-                 showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
              }
+             if (typeof setDbRegions === 'function') setDbRegions(updatedRegions);
+             try { localStorage.setItem('tp_cache_regions', JSON.stringify(updatedRegions)); } catch(err) {}
+             showToast('លុបឃុំចេញពី Database ជោគជ័យ ✅');
+         } catch(err) {
+             showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
+         } finally {
+             setIsSavingRegion(false);
          }
      });
   };
 
   const handleDeleteVillage = (cName, vName) => {
      openConfirm("បញ្ជាក់ការលុប", `តើអ្នកពិតជាចង់លុបភូមិ ${vName} មែនទេ?`, async () => {
-         const currentData = dbRegions && dbRegions["រតនមណ្ឌល"] ? { ...dbRegions["រតនមណ្ឌល"] } : {};
-         const currentVillages = currentData[cName] || [];
-         const updatedVillages = currentVillages.filter(v => v !== vName);
-         const updatedRegions = { ...dbRegions, "រតនមណ្ឌល": { ...currentData, [cName]: updatedVillages } };
-         if (typeof setDbRegions === 'function') setDbRegions(updatedRegions);
-         
-         if (db) {
-             try {
+         if (isSavingRegion) return;
+         setIsSavingRegion(true);
+         try {
+             const latestRegions = await fetchLatestRegionsData();
+             const currentData = latestRegions && latestRegions["រតនមណ្ឌល"] ? { ...latestRegions["រតនមណ្ឌល"] } : {};
+             const currentVillages = Array.isArray(currentData[cName]) ? currentData[cName] : [];
+             const updatedVillages = currentVillages.filter(v => v !== vName);
+             const updatedRegions = { ...latestRegions, "រតនមណ្ឌល": { ...currentData, [cName]: updatedVillages } };
+             if (db) {
                  await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions'), { data: updatedRegions }, { merge: true });
-                 showToast('លុបភូមិចេញពី Database ជោគជ័យ ✅');
-             } catch(err) {
-                 showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
              }
+             if (typeof setDbRegions === 'function') setDbRegions(updatedRegions);
+             try { localStorage.setItem('tp_cache_regions', JSON.stringify(updatedRegions)); } catch(err) {}
+             showToast('លុបភូមិចេញពី Database ជោគជ័យ ✅');
+         } catch(err) {
+             showToast('កំហុសពីប្រព័ន្ធ: ' + err.message, 'error');
+         } finally {
+             setIsSavingRegion(false);
          }
      });
   };
@@ -6952,19 +7080,57 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
 
           {activeTab === 'how_to' && (
              <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 space-y-4 animate-in fade-in duration-200">
-                <div className="flex justify-between items-center mb-3 border-l-4 border-emerald-500 pl-2">
+                <div className="flex flex-wrap justify-between items-center gap-2 mb-3 border-l-4 border-emerald-500 pl-2">
                    <h3 className="font-black text-[12.5px] text-[#0F2B5C]">គ្រប់គ្រង របៀបប្រើប្រាស់ Web App</h3>
-                   <button onClick={async () => {
-                       if(db) await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), howToData);
-                       showToast('រក្សាទុករួចរាល់ ✅', 'success');
-                   }} className="bg-[#10b981] hover:bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-[11px] font-black shadow-sm transition-colors">រក្សាទុក (Save)</button>
+                   <div className="flex items-center gap-1.5">
+                       <button
+                          type="button"
+                          onClick={() => loadHowToFromDb(true)}
+                          disabled={howToLoading}
+                          className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-lg text-[11px] font-black shadow-sm transition-colors flex items-center gap-1 disabled:opacity-60"
+                       >
+                          <RefreshCw className={`w-3.5 h-3.5 ${howToLoading ? 'animate-spin' : ''}`} /> ទាញឡើងវិញ
+                       </button>
+                       <button
+                          type="button"
+                          disabled={isSavingHowTo || (howToLoading && !howToLoaded && (!howToData.guides || howToData.guides.length === 0))}
+                          onClick={async () => {
+                              if (!db) return showToast('Offline Sandbox Mode', 'error');
+                              if (!howToLoaded && (!howToData.guides || howToData.guides.length === 0) && !howToData.videoUrl) {
+                                  return showToast('កំពុងទាញយកទិន្នន័យ សូមរង់ចាំបន្តិច...', 'error');
+                              }
+                              setIsSavingHowTo(true);
+                              try {
+                                  const payload = normalizeHowToPayload(howToData);
+                                  await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), payload);
+                                  try { localStorage.setItem('tp_cache_how_to_use', JSON.stringify(payload)); } catch(e) {}
+                                  howToDirtyRef.current = false;
+                                  showToast('រក្សាទុករួចរាល់ ✅', 'success');
+                              } catch (err) {
+                                  showToast('មិនអាចរក្សាទុកបានទេ: ' + (err?.message || 'Error'), 'error');
+                              } finally {
+                                  setIsSavingHowTo(false);
+                              }
+                          }}
+                          className="bg-[#10b981] hover:bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-[11px] font-black shadow-sm transition-colors disabled:opacity-60"
+                       >
+                          {isSavingHowTo ? 'កំពុងរក្សាទុក...' : 'រក្សាទុក (Save)'}
+                       </button>
+                   </div>
                 </div>
-                
+
+                {howToLoading && (!howToData.guides || howToData.guides.length === 0) && !howToData.videoUrl ? (
+                    <div className="py-8 flex flex-col items-center justify-center text-slate-500 text-[12px] font-bold gap-2 bg-slate-50 rounded-xl border border-slate-200">
+                        <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
+                        <span>កំពុងទាញយកទិន្នន័យពី Database...</span>
+                    </div>
+                ) : (
                 <div className="space-y-4">
                     <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
                         <div className="flex justify-between items-center mb-2">
-                           <h4 className="font-bold text-[12px] text-slate-800">ផ្នែកទី១: ការណែនាំ (Guides)</h4>
+                           <h4 className="font-bold text-[12px] text-slate-800">ផ្នែកទី១: ការណែនាំ (Guides - {(howToData.guides || []).length})</h4>
                            <button onClick={() => {
+                               howToDirtyRef.current = true;
                                setHowToData({...howToData, guides: [...(howToData.guides || []), {title: '', text: '', image: ''}]});
                            }} className="bg-[#38BDF8] hover:bg-sky-500 text-white px-2.5 py-1 rounded-lg text-[11px] font-black shadow-sm flex items-center gap-1 transition-colors">
                               <Plus className="w-3.5 h-3.5"/> បន្ថែម (Add)
@@ -6974,6 +7140,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                             {howToData.guides && howToData.guides.map((g, idx) => (
                                 <div key={idx} className="p-3 bg-white border border-slate-200 rounded-lg shadow-sm relative">
                                     <button onClick={() => {
+                                        howToDirtyRef.current = true;
                                         const newGuides = [...howToData.guides];
                                         newGuides.splice(idx, 1);
                                         setHowToData({...howToData, guides: newGuides});
@@ -6983,16 +7150,18 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                         <div>
                                             <label className="text-[10px] font-bold text-slate-500 block mb-0.5">ចំណងជើងទី {idx + 1}</label>
                                             <input type="text" value={g.title || ''} onChange={e => {
+                                                howToDirtyRef.current = true;
                                                 const newGuides = [...howToData.guides];
-                                                newGuides[idx].title = e.target.value;
+                                                newGuides[idx] = { ...newGuides[idx], title: e.target.value };
                                                 setHowToData({...howToData, guides: newGuides});
                                             }} className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-[12px] font-bold outline-none" placeholder="ចំណងជើង..."/>
                                         </div>
                                         <div>
                                             <label className="text-[10px] font-bold text-slate-500 block mb-0.5">អត្ថបទខាងក្រោមចំណងជើង</label>
                                             <textarea value={g.text || ''} onChange={e => {
+                                                howToDirtyRef.current = true;
                                                 const newGuides = [...howToData.guides];
-                                                newGuides[idx].text = e.target.value;
+                                                newGuides[idx] = { ...newGuides[idx], text: e.target.value };
                                                 setHowToData({...howToData, guides: newGuides});
                                             }} className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-[12px] font-medium h-20 outline-none" placeholder="អត្ថបទ..."></textarea>
                                         </div>
@@ -7001,15 +7170,53 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                             <label className="relative flex flex-col items-center justify-center w-full h-24 border border-dashed border-slate-300 bg-slate-50 rounded-lg cursor-pointer overflow-hidden hover:bg-slate-100 transition-colors">
                                                 {g.image ? <img src={g.image} alt="preview" className="w-full h-full object-cover" /> : <div className="text-[10px] font-bold text-slate-400 flex flex-col items-center"><ImageSvgIcon className="mb-1 w-5 h-5"/> ជ្រើសរើសរូបភាព</div>}
                                                 <input type="file" accept="image/*" className="hidden" onChange={e => {
-                                                    if(e.target.files && e.target.files[0]) {
-                                                        const r = new FileReader();
-                                                        r.onload = () => {
-                                                            const newGuides = [...howToData.guides];
-                                                            newGuides[idx].image = r.result;
-                                                            setHowToData({...howToData, guides: newGuides});
+                                                    const file = e.target.files && e.target.files[0];
+                                                    if (!file) return;
+                                                    const r = new FileReader();
+                                                    r.onload = () => {
+                                                        const rawDataUrl = r.result;
+                                                        const img = new Image();
+                                                        img.onload = () => {
+                                                            try {
+                                                                const maxSide = 800;
+                                                                let w = img.width;
+                                                                let h = img.height;
+                                                                if (w > maxSide || h > maxSide) {
+                                                                    if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+                                                                    else { w = Math.round((w * maxSide) / h); h = maxSide; }
+                                                                }
+                                                                const canvas = document.createElement('canvas');
+                                                                canvas.width = w;
+                                                                canvas.height = h;
+                                                                const ctx = canvas.getContext('2d');
+                                                                ctx.drawImage(img, 0, 0, w, h);
+                                                                const compressed = canvas.toDataURL('image/jpeg', 0.78);
+                                                                howToDirtyRef.current = true;
+                                                                setHowToData(prev => {
+                                                                    const next = [...(prev.guides || [])];
+                                                                    if (next[idx]) next[idx] = { ...next[idx], image: compressed };
+                                                                    return { ...prev, guides: next };
+                                                                });
+                                                            } catch (cErr) {
+                                                                howToDirtyRef.current = true;
+                                                                setHowToData(prev => {
+                                                                    const next = [...(prev.guides || [])];
+                                                                    if (next[idx]) next[idx] = { ...next[idx], image: rawDataUrl };
+                                                                    return { ...prev, guides: next };
+                                                                });
+                                                            }
                                                         };
-                                                        r.readAsDataURL(e.target.files[0]);
-                                                    }
+                                                        img.onerror = () => {
+                                                            howToDirtyRef.current = true;
+                                                            setHowToData(prev => {
+                                                                const next = [...(prev.guides || [])];
+                                                                if (next[idx]) next[idx] = { ...next[idx], image: rawDataUrl };
+                                                                return { ...prev, guides: next };
+                                                            });
+                                                        };
+                                                        img.src = rawDataUrl;
+                                                    };
+                                                    r.readAsDataURL(file);
                                                 }} />
                                             </label>
                                         </div>
@@ -7017,6 +7224,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                 </div>
                             ))}
                             <button onClick={() => {
+                                howToDirtyRef.current = true;
                                 setHowToData({...howToData, guides: [...(howToData.guides || []), {title: '', text: '', image: ''}]});
                             }} className="w-full py-2 border-2 border-dashed border-[#38BDF8] text-[#38BDF8] bg-sky-50 hover:bg-sky-100 rounded-lg font-black text-[11px] transition-colors">+ បន្ថែមចំណងជើង និងអត្ថបទថ្មី</button>
                         </div>
@@ -7026,10 +7234,11 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                         <h4 className="font-bold text-[12px] text-slate-800 mb-2">ផ្នែកទី២: Video ការណែនាំ</h4>
                         <div>
                             <label className="text-[10px] font-bold text-slate-500 block mb-0.5">YouTube ឬ Facebook Video URL</label>
-                            <input type="text" value={howToData.videoUrl || ''} onChange={e => setHowToData({...howToData, videoUrl: e.target.value})} className="w-full bg-white border border-slate-200 rounded-lg px-2 py-2 text-[12px] font-bold outline-none" placeholder="ឧ. https://www.youtube.com/watch?v=... ឬ លីងវីដេអូ Facebook"/>
+                            <input type="text" value={howToData.videoUrl || ''} onChange={e => { howToDirtyRef.current = true; setHowToData({...howToData, videoUrl: e.target.value}); }} className="w-full bg-white border border-slate-200 rounded-lg px-2 py-2 text-[12px] font-bold outline-none" placeholder="ឧ. https://www.youtube.com/watch?v=... ឬ លីងវីដេអូ Facebook"/>
                         </div>
                     </div>
                 </div>
+                )}
              </div>
           )}
 
@@ -7287,7 +7496,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                            <label className="text-[10px] font-bold text-slate-600 mb-1 block">បន្ថែមឃុំថ្មី</label>
                            <form onSubmit={handleAddCommune} className="flex gap-1">
                                <input type="text" value={newCommune} onChange={e=>setNewCommune(e.target.value)} placeholder="ឈ្មោះឃុំ..." className="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[12px] outline-none text-slate-800 m-0"/>
-                               <button type="submit" className="btn-gradient px-3 rounded-lg text-[10px] font-black">បន្ថែម</button>
+                               <button type="submit" disabled={isSavingRegion} className="btn-gradient px-3 rounded-lg text-[10px] font-black disabled:opacity-60">{isSavingRegion ? '...' : 'បន្ថែម'}</button>
                            </form>
                        </div>
                        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
@@ -7299,22 +7508,24 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                </select>
                                <div className="flex gap-1">
                                    <input type="text" value={newVillage} onChange={e=>setNewVillage(e.target.value)} placeholder="ឈ្មោះភូមិ..." className="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[12px] outline-none text-slate-800 m-0"/>
-                                   <button type="submit" className="btn-gradient px-3 rounded-lg text-[10px] font-black">បន្ថែម</button>
+                                   <button type="submit" disabled={isSavingRegion} className="btn-gradient px-3 rounded-lg text-[10px] font-black disabled:opacity-60">{isSavingRegion ? '...' : 'បន្ថែម'}</button>
                                </div>
                            </form>
                        </div>
                    </div>
                    
                    <div className="space-y-2 max-h-[250px] overflow-y-auto pr-1 hide-scrollbar">
-                       {dbRegions && dbRegions["រតនមណ្ឌល"] && Object.entries(dbRegions["រតនមណ្ឌល"]).map(([cName, villages]) => (
+                       {dbRegions && dbRegions["រតនមណ្ឌល"] && Object.entries(dbRegions["រតនមណ្ឌល"]).map(([cName, villages]) => {
+                           const vList = Array.isArray(villages) ? villages : [];
+                           return (
                            <div key={cName} className="bg-slate-50 rounded-xl border border-slate-200 overflow-hidden">
                                <div className="bg-slate-100 p-2 flex justify-between items-center border-b border-slate-200">
                                    <span className="font-black text-[11.5px] text-[#0F2B5C]">ឃុំ: {cName}</span>
                                    <button onClick={()=>handleDeleteCommune(cName)} className="text-rose-500 p-1 bg-white rounded-md border border-rose-100"><Trash2 className="w-3.5 h-3.5"/></button>
                                </div>
                                <div className="p-2 flex flex-wrap gap-1">
-                                   {villages.length === 0 ? <span className="text-[9px] text-slate-400">គ្មានភូមិ</span> : 
-                                     villages.map(vName => (
+                                   {vList.length === 0 ? <span className="text-[9px] text-slate-400">គ្មានភូមិ</span> : 
+                                     vList.map(vName => (
                                          <div key={vName} className="bg-white border border-slate-200 px-2 py-0.5 rounded-lg text-[9px] font-bold text-slate-600 flex items-center gap-1">
                                              {vName} <button onClick={()=>handleDeleteVillage(cName, vName)} className="text-slate-400 hover:text-rose-500"><XCircle className="w-3 h-3"/></button>
                                          </div>
@@ -7322,7 +7533,8 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                    }
                                </div>
                            </div>
-                       ))}
+                           );
+                       })}
                    </div>
                 </div>
 
