@@ -1313,14 +1313,10 @@ useEffect(() => {
           sessionStorage.setItem('tp_visitor_counted_session', 'true');
         }
 
-        // រាប់ចូល +1 ក្នុង "អ្នកប្រើប្រាស់ទាំងអស់ + អ្នកចុចរំលង" ពេលអ្នកចុះឈ្មោះរួចហើយចូលមកប្រើប្រាស់ (មិនបូកចូលអ្នកចុះឈ្មោះថ្មីទេ)
+        // រាប់ចូល +1 ក្នុង "អ្នកចុចរំលង" ពេលភ្ញៀវចុចរំលងចូលប្រើប្រាស់
         const isG = localStorage.getItem('tp_is_guest') === 'true';
         const isAdm = localStorage.getItem('tp_admin_session') === 'true';
-        const savedName = user?.uid ? localStorage.getItem(`tp_username_${user.uid}`) : '';
-        if (!isG && !isAdm && savedName && savedName !== 'ភ្ញៀវ' && !sessionStorage.getItem('tp_reg_entry_counted')) {
-          await setDoc(statsRef, { registeredEntryCount: increment(1) }, { merge: true });
-          sessionStorage.setItem('tp_reg_entry_counted', 'true');
-        } else if (isG && !isAdm && !sessionStorage.getItem('tp_guest_entry_counted')) {
+        if (isG && !isAdm && !sessionStorage.getItem('tp_guest_entry_counted')) {
           await setDoc(statsRef, { guestSkipCount: increment(1) }, { merge: true });
           sessionStorage.setItem('tp_guest_entry_counted', 'true');
         }
@@ -3808,19 +3804,18 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
   const registeredBaseAndHistorical = BASE_REGISTERED_TOTAL + liveTotal;
   const registeredNewCount = Number(appStats?.registeredNewCount || 0);
   const guestSkipCount = Number(appStats?.guestSkipCount || 0);
-  const registeredEntryCount = Number(appStats?.registeredEntryCount || 0);
 
   const registeredTotal = registeredBaseAndHistorical + registeredNewCount;
   const usersThisMonth = monthlyData[currentMonth].users;
   const usersJuneToNowBase = monthlyData.slice(5, currentMonth + 1).reduce((s, m) => s + m.users, 0);
   const baseSkipUsers = Math.max(0, usersJuneToNowBase - registeredBaseAndHistorical);
   const skipUsersTotal = baseSkipUsers + guestSkipCount;
-  const usersJuneToNow = usersJuneToNowBase + guestSkipCount + registeredNewCount + registeredEntryCount;
+  const usersJuneToNow = registeredTotal + skipUsersTotal;
 
   const stats = [
     { label: 'អ្នកចុះឈ្មោះប្រើប្រាស់', count: registeredTotal, color: 'text-slate-800', desc: 'សរុបតាំងពីដើម' },
     { label: 'អ្នកប្រើប្រាស់ (ខែនេះ)', count: usersThisMonth, color: 'text-sky-500', desc: `ក្នុងខែទី ${currentMonth + 1}` },
-    { label: `អ្នកប្រើប្រាស់ទាំងអស់ + អ្នកចុចរំលង(មិថុនា-${khmerMonths[currentMonth]})`, count: usersJuneToNow, subCount: `អ្នកចុចរំលង: ${skipUsersTotal}`, color: 'text-indigo-600', desc: `ក្នុងឆ្នាំ ${currentYear}` },
+    { label: 'ចំនួនដងចូលអ្នកប្រើប្រាស់ទាំងអស់+ អ្នកចុចរំលង', count: usersJuneToNow, subCount: `អ្នកចុចរំលង: ${skipUsersTotal}`, color: 'text-indigo-600', desc: `ក្នុងឆ្នាំ ${currentYear}` },
     { label: 'ទីតាំងសរុប', count: (locations || []).length, color: 'text-slate-800', desc: 'សរុបតាំងពីដើម' },
     { label: 'ទីតាំងបញ្ចូល (ខែនេះ)', count: locsThisMonth, color: 'text-[#10b981]', desc: `ក្នុងខែទី ${currentMonth + 1}` },
     { label: 'ទីតាំងបញ្ចូល (ឆ្នាំនេះ)', count: locsThisYear, color: 'text-rose-500', desc: `ក្នុងឆ្នាំ ${currentYear}` },
