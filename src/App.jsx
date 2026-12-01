@@ -1293,8 +1293,11 @@ useEffect(() => {
     const handleVisitorStats = async () => {
       if (!db || !authReady) return;
       try {
-        // ប្តូរទៅប្រើ sessionStorage ដើម្បីឲ្យរាល់ពេលចូល App (Reload/New Session) វានឹងរាប់ចំនួនអ្នកមើលថ្មី មិនមែនជាប់គាំងរហូតទេ
-        const isAlreadyCounted = sessionStorage.getItem('tp_visitor_counted_session');
+        await ensureFirebaseAuth();
+        // ប្តូរទៅប្រើ sessionStorage ដើម្បីឲ្យរាល់ពេលចូល App (Reload/New Session ឬឆ្លងខែថ្មី) វានឹងរាប់ចំនួនអ្នកមើលថ្មី និងបូក +1 ចូលខែបច្ចុប្បន្ន
+        const dNow = new Date();
+        const monthKey = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}`;
+        const isAlreadyCounted = sessionStorage.getItem('tp_visitor_counted_month') === monthKey;
         const statsRef = doc(db, 'artifacts', appId, 'public', 'stats');
         if (!isAlreadyCounted) {
           let isBoost = false;
@@ -1308,8 +1311,10 @@ useEffect(() => {
           
           await setDoc(statsRef, { 
               visitorCount: increment(1),
-              fakeUsers: increment(fakeInc)
+              fakeUsers: increment(fakeInc),
+              monthly: { [monthKey]: increment(1) }
           }, { merge: true });
+          sessionStorage.setItem('tp_visitor_counted_month', monthKey);
           sessionStorage.setItem('tp_visitor_counted_session', 'true');
         }
 
@@ -1323,7 +1328,7 @@ useEffect(() => {
       } catch (e) {}
     };
     handleVisitorStats();
-  }, [db, authReady]);
+  }, [db, authReady, fbAuthUid]);
 
   useEffect(() => {
     if (!auth) {
@@ -3800,15 +3805,16 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
   entries: entriesOf(index),
 }));
 
-  const liveTotal = khmerMonths.reduce((sum, _, i) => sum + liveOf(i), 0);
-  const registeredBaseAndHistorical = BASE_REGISTERED_TOTAL + liveTotal;
+  const liveOfKey = (y, mIdx) => appStats?.monthly?.[`${y}-${String(mIdx + 1).padStart(2, '0')}`] || 0;
+  const historicalLiveTotal = liveOfKey(2026, 9) + liveOfKey(2026, 10);
+  const registeredBaseAndHistorical = BASE_REGISTERED_TOTAL + historicalLiveTotal;
   const registeredNewCount = Number(appStats?.registeredNewCount || 0);
   const guestSkipCount = Number(appStats?.guestSkipCount || 0);
 
   const registeredTotal = registeredBaseAndHistorical + registeredNewCount;
   const usersThisMonth = monthlyData[currentMonth].users;
-  const usersJuneToNowBase = monthlyData.slice(5, currentMonth + 1).reduce((s, m) => s + m.users, 0);
-  const baseSkipUsers = Math.max(0, usersJuneToNowBase - registeredBaseAndHistorical);
+  const juneToNov2026Users = [5, 6, 7, 8, 9, 10].reduce((s, idx) => s + baseOf(idx) + liveOfKey(2026, idx), 0);
+  const baseSkipUsers = Math.max(0, juneToNov2026Users - registeredBaseAndHistorical);
   const skipUsersTotal = baseSkipUsers + guestSkipCount;
   const usersJuneToNow = registeredTotal + skipUsersTotal;
 
