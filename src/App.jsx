@@ -132,14 +132,8 @@ const updateWebAppIconBadge = (count, logoUrl) => {
   try {
     document.title = count > 0 ? `(${count}) ${BASE_APP_TITLE}` : BASE_APP_TITLE;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const applyFavicon = (dataUrl) => {
-      ['icon', 'shortcut icon', 'apple-touch-icon'].forEach(relType => {
+    const applyLinkIcon = (rels, dataUrl) => {
+      rels.forEach(relType => {
         let link = document.querySelector(`link[rel="${relType}"]`);
         if (!link) {
           link = document.createElement('link');
@@ -151,7 +145,7 @@ const updateWebAppIconBadge = (count, logoUrl) => {
       });
     };
 
-    const drawRoundedRectPath = (x, y, w, h, r) => {
+    const drawRoundedRectPath = (ctx, x, y, w, h, r) => {
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') {
         ctx.roundRect(x, y, w, h, r);
@@ -169,45 +163,83 @@ const updateWebAppIconBadge = (count, logoUrl) => {
       }
     };
 
-    const drawBadgeOverlay = (allowFallback = true) => {
-      if (count > 0) {
-        const label = count > 99 ? '99+' : String(count);
-        const radius = label.length > 2 ? 17 : 15;
-        const cx = 64 - radius - 1;
-        const cy = radius + 1;
+    const drawBadge = (ctx, size) => {
+      if (count <= 0) return;
+      const scale = size / 64;
+      const label = count > 99 ? '99+' : String(count);
+      const radius = (label.length > 2 ? 17 : 15) * scale;
+      const cx = size - radius - 2 * scale;
+      const cy = radius + 2 * scale;
 
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.fillStyle = '#EF4444';
-        ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.stroke();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = `900 ${label.length > 2 ? '13px' : label.length > 1 ? '16px' : '18px'} sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, cx, cy + 1);
-      }
-      try {
-        applyFavicon(canvas.toDataURL('image/png'));
-      } catch (secErr) {
-        if (allowFallback) drawFallbackBase();
-      }
-    };
-
-    const drawFallbackBase = () => {
-      ctx.clearRect(0, 0, 64, 64);
-      ctx.fillStyle = '#0F2B5C';
-      drawRoundedRectPath(2, 2, 60, 60, 14);
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fillStyle = '#EF4444';
       ctx.fill();
-      ctx.fillStyle = '#38BDF8';
-      ctx.font = 'bold 28px sans-serif';
+      ctx.lineWidth = 3 * scale;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      const fontSize = (label.length > 2 ? 13 : label.length > 1 ? 16 : 18) * scale;
+      ctx.font = `900 ${fontSize}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('ស', 32, 34);
-      drawBadgeOverlay(false);
+      ctx.fillText(label, cx, cy + 1 * scale);
+    };
+
+    const renderIconSet = (imgOrNull) => {
+      // 1) Crisp 64x64 browser favicon
+      const favCanvas = document.createElement('canvas');
+      favCanvas.width = 64;
+      favCanvas.height = 64;
+      const fCtx = favCanvas.getContext('2d');
+      if (fCtx) {
+        fCtx.imageSmoothingEnabled = true;
+        fCtx.imageSmoothingQuality = 'high';
+        if (imgOrNull) {
+          fCtx.save();
+          drawRoundedRectPath(fCtx, 2, 2, 60, 60, 14);
+          fCtx.clip();
+          fCtx.drawImage(imgOrNull, 2, 2, 60, 60);
+          fCtx.restore();
+        } else {
+          fCtx.fillStyle = '#0F2B5C';
+          drawRoundedRectPath(fCtx, 2, 2, 60, 60, 14);
+          fCtx.fill();
+          fCtx.fillStyle = '#38BDF8';
+          fCtx.font = 'bold 28px sans-serif';
+          fCtx.textAlign = 'center';
+          fCtx.textBaseline = 'middle';
+          fCtx.fillText('ស', 32, 34);
+        }
+        drawBadge(fCtx, 64);
+        applyLinkIcon(['icon', 'shortcut icon'], favCanvas.toDataURL('image/png'));
+      }
+
+      // 2) High-res 256x256 full-bleed square apple-touch-icon (prevents iOS Home Screen blur)
+      const appleCanvas = document.createElement('canvas');
+      appleCanvas.width = 256;
+      appleCanvas.height = 256;
+      const aCtx = appleCanvas.getContext('2d');
+      if (aCtx) {
+        aCtx.imageSmoothingEnabled = true;
+        aCtx.imageSmoothingQuality = 'high';
+        if (imgOrNull) {
+          aCtx.fillStyle = '#FFFFFF';
+          aCtx.fillRect(0, 0, 256, 256);
+          aCtx.drawImage(imgOrNull, 0, 0, 256, 256);
+        } else {
+          aCtx.fillStyle = '#0F2B5C';
+          aCtx.fillRect(0, 0, 256, 256);
+          aCtx.fillStyle = '#38BDF8';
+          aCtx.font = 'bold 112px sans-serif';
+          aCtx.textAlign = 'center';
+          aCtx.textBaseline = 'middle';
+          aCtx.fillText('ស', 128, 136);
+        }
+        drawBadge(aCtx, 256);
+        applyLinkIcon(['apple-touch-icon'], appleCanvas.toDataURL('image/png'));
+      }
     };
 
     if (logoUrl) {
@@ -215,21 +247,15 @@ const updateWebAppIconBadge = (count, logoUrl) => {
       img.crossOrigin = 'anonymous';
       img.onload = () => {
         try {
-          ctx.clearRect(0, 0, 64, 64);
-          ctx.save();
-          drawRoundedRectPath(2, 2, 60, 60, 14);
-          ctx.clip();
-          ctx.drawImage(img, 2, 2, 60, 60);
-          ctx.restore();
-          drawBadgeOverlay(true);
+          renderIconSet(img);
         } catch (err) {
-          drawFallbackBase();
+          renderIconSet(null);
         }
       };
-      img.onerror = drawFallbackBase;
+      img.onerror = () => renderIconSet(null);
       img.src = logoUrl;
     } else {
-      drawFallbackBase();
+      renderIconSet(null);
     }
   } catch (e) {}
 };
@@ -468,7 +494,7 @@ html {
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: #12285a; /* ដូចពណ៌ BottomNav */
+  background-color: #ffffff;
   overscroll-behavior-y: none;
 }
 body {
@@ -1285,6 +1311,13 @@ useEffect(() => {
       meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); 
     }
     meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, viewport-fit=cover';
+    let themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (!themeMeta) {
+      themeMeta = document.createElement('meta');
+      themeMeta.name = 'theme-color';
+      document.head.appendChild(themeMeta);
+    }
+    themeMeta.content = '#ffffff';
     injectStyles(); 
     startAutoTranslate();
   }, []);
@@ -2630,7 +2663,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   
   if (currentPage === 'gateway') {
     return (
-      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden">
+      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden pt-[env(safe-area-inset-top,0px)]">
         {cosmicTheme && <StarryGalaxyCanvas />}
 
         <div className="absolute top-[70px] right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
