@@ -468,7 +468,7 @@ html {
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: #12285a; /* ដូចពណ៌ BottomNav */
+  background-color: #ffffff;
   overscroll-behavior-y: none;
 }
 body {
@@ -1285,6 +1285,13 @@ useEffect(() => {
       meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); 
     }
     meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, viewport-fit=cover';
+    let themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (!themeMeta) {
+      themeMeta = document.createElement('meta');
+      themeMeta.name = 'theme-color';
+      document.head.appendChild(themeMeta);
+    }
+    themeMeta.content = '#ffffff';
     injectStyles(); 
     startAutoTranslate();
   }, []);
