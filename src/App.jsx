@@ -495,6 +495,7 @@ html {
   width: 100%;
   height: 100%;
   background-color: #ffffff;
+  color-scheme: light only;
   overscroll-behavior-y: none;
 }
 body {
@@ -2663,7 +2664,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   
   if (currentPage === 'gateway') {
     return (
-      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden pt-[env(safe-area-inset-top,0px)]">
+      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden">
         {cosmicTheme && <StarryGalaxyCanvas />}
 
         <div className="absolute top-[70px] right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
@@ -3863,7 +3864,7 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
   // ... ទុក return (...) ខាងក្រោមដូចដើម
 
   return (
-    <div className="space-y-4 pt-1 w-full flex-1 font-khmer flex flex-col h-full">
+    <div className="space-y-4 pt-1 w-full font-khmer pb-6">
       <h1 className="text-[13px] md:text-[15px] font-black text-[#0F2B5C] border-l-4 border-[#0F2B5C] pl-2">របាយការណ៍ទិន្នន័យជាក់ស្ដែង</h1>
       
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">
@@ -3879,10 +3880,10 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
          ))}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-1 flex-1">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-1">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col">
            <h3 className="text-[11.5px] md:text-[12px] font-bold text-slate-800 mb-3 border-l-2 border-[#38BDF8] pl-2">កំណើនអ្នកប្រើប្រាស់ប្រចាំឆ្នាំ</h3>
-           <div className="w-full" style={{ height: 220 }}>
+           <div className="w-full touch-pan-y" style={{ height: 220 }}>
                <ResponsiveContainer width="100%" height="100%">
                  <BarChart data={monthlyData} margin={{ top: 18, right: 4, left: -18, bottom: 0 }}>
                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
@@ -3899,11 +3900,11 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col">
            <h3 className="text-[11.5px] md:text-[12px] font-bold text-slate-800 mb-3 border-l-2 border-[#0F2B5C] pl-2">ស្ថិតិទីតាំងដែលបានបញ្ចូល</h3>
-           <div className="flex-1 min-h-[160px] w-full">
+           <div className="w-full touch-pan-y" style={{ height: 220 }}>
                <ResponsiveContainer width="100%" height="100%">
-                 <LineChart data={monthlyData}>
+                 <LineChart data={monthlyData} margin={{ top: 18, right: 8, left: -18, bottom: 0 }}>
                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                   <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fontSize: 9, fill: '#64748b', fontFamily: 'Noto Sans Khmer'}} />
+                   <XAxis dataKey="name" interval={0} axisLine={false} tickLine={false} tick={{fontSize: 8, fill: '#64748b', fontFamily: 'Noto Sans Khmer'}} />
                    <YAxis axisLine={false} tickLine={false} tick={{fontSize: 9, fill: '#64748b'}} />
                    <Tooltip contentStyle={{fontSize: '11px', borderRadius: '8px'}} />
                     <Line type="monotone" dataKey="entries" stroke="#0F2B5C" strokeWidth={2} dot={{r: 3, fill: '#0F2B5C'}}>
