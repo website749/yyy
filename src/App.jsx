@@ -499,16 +499,18 @@ html {
   overscroll-behavior-y: none;
 }
 body {
+  margin: 0;
+  padding: 0;
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100dvh;
+  height: 100%;
   overflow: hidden;
-  background-color: #f8fafc;
+  background-color: #ffffff;
 }
 #root {
   width: 100%;
-  height: 100dvh;
+  height: 100%;
   overflow: hidden;
 }
 .font-khmer { 
@@ -1312,16 +1314,24 @@ useEffect(() => {
       meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); 
     }
     meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, viewport-fit=cover';
-    let themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (!themeMeta) {
-      themeMeta = document.createElement('meta');
-      themeMeta.name = 'theme-color';
-      document.head.appendChild(themeMeta);
-    }
-    themeMeta.content = '#ffffff';
     injectStyles(); 
     startAutoTranslate();
   }, []);
+
+  useEffect(() => {
+    const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
+    if (currentPage === 'gateway') {
+      if (existingThemeMeta) existingThemeMeta.remove();
+    } else {
+      let themeMeta = existingThemeMeta;
+      if (!themeMeta) {
+        themeMeta = document.createElement('meta');
+        themeMeta.name = 'theme-color';
+        document.head.appendChild(themeMeta);
+      }
+      themeMeta.content = '#ffffff';
+    }
+  }, [currentPage]);
 
   useEffect(() => {
     const handleVisitorStats = async () => {
@@ -2664,16 +2674,16 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   
   if (currentPage === 'gateway') {
     return (
-      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden">
+      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full h-full overflow-hidden">
         {cosmicTheme && <StarryGalaxyCanvas />}
 
-        <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),44px)+4px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
+        <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),28px)+8px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
             <button onClick={() => { setLanguage('kh'); applyAppLanguage('kh'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'kh' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>KH</button>
             <button onClick={() => { setLanguage('en'); applyAppLanguage('en'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'en' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>EN</button>
         </div>
 
         <div 
-          className="flex-1 w-full bg-transparent flex flex-col items-center justify-center pt-10 md:pt-0 z-10"
+          className="flex-1 w-full bg-transparent flex flex-col items-center justify-center pt-[calc(max(env(safe-area-inset-top,0px),24px)+16px)] md:pt-0 z-10"
           style={gatewayBg ? { backgroundImage: `url(${gatewayBg})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {}}
         >
             <div className="relative w-24 h-24 flex items-center justify-center mb-4 hover:scale-105 transition-transform duration-500">
