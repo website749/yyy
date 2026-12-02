@@ -504,7 +504,6 @@ body {
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100%;
   overflow: hidden;
   background-color: #ffffff;
 }
@@ -3261,7 +3260,7 @@ const BottomNav = ({
       left: 0,
       right: 0,
       bottom: 0,
-      zIndex: 99999,
+      zIndex: 50,
       paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
       boxSizing: 'border-box',
       backgroundColor: '#12285a',
@@ -7913,7 +7912,7 @@ const LocationDetailModal = ({ location, onClose, favorites = {}, toggleFavorite
   const theme = getCategoryTheme(location.category);
 
   return (
-    <div className="fixed inset-0 z-[150] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto font-khmer">
+    <div className="fixed inset-0 z-[1500] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto font-khmer">
        <div className="bg-white w-full max-w-lg rounded-[20px] overflow-hidden shadow-2xl flex flex-col max-h-[85vh] border border-slate-200 animate-in zoom-in-95 duration-300">
           <div className="relative w-full aspect-[16/10] bg-slate-100 shrink-0">
              <img src={location.image} className="w-full h-full object-cover object-center" alt="loc"/>
@@ -7984,7 +7983,7 @@ const LocationDetailModal = ({ location, onClose, favorites = {}, toggleFavorite
              </div>
           </div>
           
-          <div className="p-2.5 bg-slate-50 border-t border-slate-100 shrink-0 pb-safe flex gap-2">
+          <div className="p-2.5 bg-slate-50 border-t border-slate-100 shrink-0 flex gap-2">
              <button 
                 type="button"
                 onClick={() => onCallTrigger(location)} 
