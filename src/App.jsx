@@ -2667,7 +2667,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
       <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden">
         {cosmicTheme && <StarryGalaxyCanvas />}
 
-        <div className="absolute top-[70px] right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
+        <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),44px)+4px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
             <button onClick={() => { setLanguage('kh'); applyAppLanguage('kh'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'kh' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>KH</button>
             <button onClick={() => { setLanguage('en'); applyAppLanguage('en'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'en' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>EN</button>
         </div>
@@ -3252,8 +3252,7 @@ const BottomNav = ({
       right: 0,
       bottom: 0,
       zIndex: 99999,
-      height: '59px',                 // ← ទាបជាងមុន (ពី 58px + 15px)
-      paddingBottom: 0,               // ← លុប safe-area padding
+      paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
       boxSizing: 'border-box',
       backgroundColor: '#12285a',
       borderTop: '1px solid rgba(255,255,255,0.15)',
@@ -3261,7 +3260,7 @@ const BottomNav = ({
   >
     <div
       className="flex justify-around items-center w-full"
-      style={{ height: '59px', margin: 0, padding: 0 }}
+      style={{ height: '58px', margin: 0, padding: 0 }}
     >
         {navItems.map((item) => {
           const isActive = currentView === item.id;
@@ -5442,6 +5441,9 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
   const [regBase, setRegBase] = useState('1093');
   const [months, setMonths] = useState({});
   const [hidden, setHidden] = useState(false);
+  const [decValue, setDecValue] = useState('0');
+  const [decDirty, setDecDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!db || !authReady) return;
@@ -5457,10 +5459,30 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
     return () => { u1(); u2(); };
   }, [db, appId, authReady]);
 
+  useEffect(() => {
+    if (!decDirty) {
+      const b11 = (months[11] !== undefined && months[11] !== '') ? Number(months[11]) : 0;
+      const l11 = Number(stats?.monthly?.[`${year}-12`] || 0);
+      setDecValue(String(Math.max(0, b11 + l11)));
+    }
+  }, [stats, months, decDirty, year]);
+
   const liveOf = (i) => stats?.monthly?.[`${year}-${String(i + 1).padStart(2, '0')}`] || 0;
+  const liveOfKey = (y, mIdx) => stats?.monthly?.[`${y}-${String(mIdx + 1).padStart(2, '0')}`] || 0;
   const baseOf = (i) => (months[i] !== undefined && months[i] !== '') ? Number(months[i]) : (DEFAULTS[i] || 0);
-  const liveTotal = khmerMonths.reduce((s, _, i) => s + liveOf(i), 0);
-  const registeredTotal = Number(regBase || 0) + liveTotal;
+  const historicalLiveTotal = liveOfKey(2026, 9) + liveOfKey(2026, 10);
+  const registeredNewCount = Number(stats?.registeredNewCount || 0);
+  const liveCountForReg = historicalLiveTotal + registeredNewCount;
+  const registeredTotal = Number(regBase || 0) + liveCountForReg;
+  const guestSkipCount = Number(stats?.guestSkipCount || 0);
+  const juneToNovUsers = [5, 6, 7, 8, 9, 10].reduce((s, idx) => s + baseOf(idx) + liveOfKey(2026, idx), 0);
+  const baseSkipUsers = Math.max(0, juneToNovUsers - (Number(regBase || 0) + historicalLiveTotal));
+  const currentDecShown = Math.max(0, baseOf(11) + liveOf(11));
+  const parsedDecPreview = Math.max(0, Math.round(Number(decValue === '' ? 0 : decValue) || 0));
+  const previewDecShown = decDirty ? parsedDecPreview : currentDecShown;
+  const decDelta = previewDecShown - currentDecShown;
+  const previewSkipTotal = Math.max(0, baseSkipUsers + guestSkipCount + decDelta);
+  const previewAllTotal = registeredTotal + previewSkipTotal;
 
   const toggleHidden = async () => {
     const next = !hidden;
@@ -5472,15 +5494,59 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
     } catch (e) { showToast('មានបញ្ហា: ' + e.message, 'error'); }
   };
 
+  const adjustDecBy = (diff) => {
+    const baseVal = decDirty ? (Number(decValue === '' ? 0 : decValue) || 0) : currentDecShown;
+    const nextVal = Math.max(0, Math.round(baseVal + diff));
+    setDecDirty(true);
+    setDecValue(String(nextVal));
+  };
+
   const save = async () => {
-    if (!db) return;
+    if (!db || saving) return;
+    setSaving(true);
     try {
-      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'report_adjust'), {
+      const adjRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'report_adjust');
+      const statsRef = doc(db, 'artifacts', appId, 'public', 'stats');
+      let nextMonths = { ...months };
+
+      if (decDirty) {
+        const parsedDec = Math.max(0, Math.round(Number(decValue === '' ? 0 : decValue) || 0));
+        let latestStats = stats;
+        let latestAdjMonths = months;
+        try {
+          const [sSnap, aSnap] = await Promise.all([
+            getDocFromServer(statsRef).catch(() => getDoc(statsRef)),
+            getDocFromServer(adjRef).catch(() => getDoc(adjRef)),
+          ]);
+          if (sSnap.exists()) latestStats = sSnap.data();
+          if (aSnap.exists() && aSnap.data()?.months) latestAdjMonths = aSnap.data().months;
+        } catch {}
+
+        const oldDecBase = (latestAdjMonths[11] !== undefined && latestAdjMonths[11] !== '') ? Number(latestAdjMonths[11]) : 0;
+        const oldDecLive = Number(latestStats?.monthly?.[`${year}-12`] || 0);
+        const oldDecShown = Math.max(0, oldDecBase + oldDecLive);
+        const delta = parsedDec - oldDecShown;
+        const prevGuestSkip = Number(latestStats?.guestSkipCount || 0);
+        const nextGuestSkip = Math.max(0, prevGuestSkip + delta);
+
+        await setDoc(statsRef, {
+          monthly: { [`${year}-12`]: parsedDec },
+          guestSkipCount: nextGuestSkip,
+        }, { merge: true });
+
+        nextMonths[11] = 0;
+        setMonths(nextMonths);
+        setDecValue(String(parsedDec));
+        setDecDirty(false);
+      }
+
+      await setDoc(adjRef, {
         registeredBase: Number(regBase || 0),
-        months,
+        months: nextMonths,
       }, { merge: true });
       showToast('រក្សាទុករបាយការណ៍រួចរាល់ ✅');
     } catch (e) { showToast('រក្សាទុកមិនបាន: ' + e.message, 'error'); }
+    finally { setSaving(false); }
   };
 
   return (
@@ -5491,7 +5557,11 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
           <button onClick={toggleHidden} className={`px-3 py-1.5 rounded-lg text-[11px] font-black border ${hidden ? 'bg-sky-50 text-sky-600 border-sky-200' : 'bg-white text-rose-500 border-slate-200'}`}>
             {hidden ? '👁 បង្ហាញតារាងវិញ' : '🙈 លាក់តារាង (Remove)'}
           </button>
-          {!hidden && <button onClick={save} className="bg-[#10b981] text-white px-4 py-1.5 rounded-lg text-[11px] font-black">រក្សាទុក</button>}
+          {!hidden && (
+            <button onClick={save} disabled={saving} className="bg-[#10b981] disabled:opacity-60 text-white px-4 py-1.5 rounded-lg text-[11px] font-black">
+              {saving ? 'កំពុងរក្សាទុក...' : 'រក្សាទុក'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -5505,10 +5575,19 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
             <label className="text-[11px] font-bold text-slate-600 block">អ្នកចុះឈ្មោះប្រើប្រាស់ (លេខមូលដ្ឋាន)</label>
             <input type="number" value={regBase} onChange={e => setRegBase(e.target.value)} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-[14px] font-bold" />
             <p className="text-[11px] text-slate-500 font-bold">
-              អ្នកចូលពិតដែលរាប់ហើយ (ឆ្នាំនេះ): <span className="text-sky-600">{liveTotal}</span> &nbsp;|&nbsp;
+              អ្នកចូលពិតដែលរាប់ហើយ (តុលា-វិច្ឆិកា + ចុះឈ្មោះថ្មី): <span className="text-sky-600">{liveCountForReg}</span> &nbsp;|&nbsp;
               បង្ហាញក្នុងរបាយការណ៍: <span className="text-emerald-600">{registeredTotal}</span>
             </p>
-            <p className="text-[10px] text-slate-400">បើចង់ឱ្យបង្ហាញ 1214 = លេខមូលដ្ឋាន + {liveTotal} → ដាក់ {1214 - liveTotal}</p>
+            <div className="pt-1 border-t border-slate-200/80 flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] font-bold text-slate-600">
+              <span>ខែធ្នូ: <strong className="text-sky-600">{previewDecShown}</strong></span>
+              <span>ចំនួនដងចូល+រំលង: <strong className="text-indigo-600">{previewAllTotal}</strong></span>
+              <span>អ្នកចុចរំលង: <strong className="text-slate-800">{previewSkipTotal}</strong></span>
+              {decDelta !== 0 && (
+                <span className={decDelta > 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                  ({decDelta > 0 ? `+${decDelta}` : decDelta})
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -5516,24 +5595,58 @@ const ReportEditor = ({ db, appId, authReady = true, showToast }) => {
               <thead className="bg-[#0F2B5C] text-white">
                 <tr>
                   <th className="p-2.5">ខែ</th>
-                  <th className="p-2.5">មូលដ្ឋាន (កែបាន)</th>
+                  <th className="p-2.5">កែទិន្នន័យ</th>
                   <th className="p-2.5">ពិត (ស្វ័យប្រវត្តិ)</th>
                   <th className="p-2.5">បង្ហាញ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {khmerMonths.map((m, i) => (
-                  <tr key={i}>
-                    <td className="p-2.5 font-bold text-slate-700">{m}</td>
-                    <td className="p-2">
-                      <input type="number" value={months[i] !== undefined ? months[i] : (DEFAULTS[i] || 0)}
-                        onChange={e => setMonths({ ...months, [i]: e.target.value })}
-                        className="w-20 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 font-bold" />
-                    </td>
-                    <td className="p-2.5 text-sky-600 font-bold">{liveOf(i)}</td>
-                    <td className="p-2.5 font-black text-emerald-600">{baseOf(i) + liveOf(i)}</td>
-                  </tr>
-                ))}
+                {khmerMonths.map((m, i) => {
+                  const isDec = i === 11;
+                  return (
+                    <tr key={i} className={isDec ? 'bg-sky-50/40' : ''}>
+                      <td className="p-2.5 font-bold text-slate-700">{m}</td>
+                      <td className="p-2">
+                        {isDec ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => adjustDecBy(-1)}
+                              className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-black flex items-center justify-center border border-slate-200"
+                              aria-label="បន្ថយខែធ្នូ"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              value={decValue}
+                              onChange={e => { setDecDirty(true); setDecValue(e.target.value); }}
+                              className="w-20 bg-white border border-sky-300 rounded-lg px-2 py-1 font-bold text-center"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => adjustDecBy(1)}
+                              className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-black flex items-center justify-center border border-slate-200"
+                              aria-label="បន្ថែមខែធ្នូ"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ) : (
+                          <input
+                            type="number"
+                            value={months[i] !== undefined ? months[i] : (DEFAULTS[i] || 0)}
+                            onChange={e => setMonths({ ...months, [i]: e.target.value })}
+                            className="w-20 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 font-bold"
+                          />
+                        )}
+                      </td>
+                      <td className="p-2.5 text-sky-600 font-bold">{liveOf(i)}</td>
+                      <td className="p-2.5 font-black text-emerald-600">{isDec ? previewDecShown : baseOf(i) + liveOf(i)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
