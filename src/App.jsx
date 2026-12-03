@@ -495,17 +495,16 @@ html {
   overscroll-behavior-y: none;
 }
 body {
-  margin: 0;
-  padding: 0;
   position: fixed;
   inset: 0;
   width: 100%;
+  height: 100dvh;
   overflow: hidden;
-  background-color: #ffffff;
+  background-color: #f8fafc;
 }
 #root {
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   overflow: hidden;
 }
 .font-khmer { 
@@ -1309,24 +1308,16 @@ useEffect(() => {
       meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); 
     }
     meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, viewport-fit=cover';
+    let themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (!themeMeta) {
+      themeMeta = document.createElement('meta');
+      themeMeta.name = 'theme-color';
+      document.head.appendChild(themeMeta);
+    }
+    themeMeta.content = '#ffffff';
     injectStyles(); 
     startAutoTranslate();
   }, []);
-
-  useEffect(() => {
-    const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
-    if (currentPage === 'gateway') {
-      if (existingThemeMeta) existingThemeMeta.remove();
-    } else {
-      let themeMeta = existingThemeMeta;
-      if (!themeMeta) {
-        themeMeta = document.createElement('meta');
-        themeMeta.name = 'theme-color';
-        document.head.appendChild(themeMeta);
-      }
-      themeMeta.content = '#ffffff';
-    }
-  }, [currentPage]);
 
   useEffect(() => {
     const handleVisitorStats = async () => {
@@ -2669,16 +2660,16 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   
   if (currentPage === 'gateway') {
     return (
-      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full h-full overflow-hidden">
+      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full overflow-hidden">
         {cosmicTheme && <StarryGalaxyCanvas />}
 
-        <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),28px)+8px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
+        <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),44px)+4px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
             <button onClick={() => { setLanguage('kh'); applyAppLanguage('kh'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'kh' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>KH</button>
             <button onClick={() => { setLanguage('en'); applyAppLanguage('en'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'en' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>EN</button>
         </div>
 
         <div 
-          className="flex-1 w-full bg-transparent flex flex-col items-center justify-center pt-[calc(max(env(safe-area-inset-top,0px),24px)+16px)] md:pt-0 z-10"
+          className="flex-1 w-full bg-transparent flex flex-col items-center justify-center pt-10 md:pt-0 z-10"
           style={gatewayBg ? { backgroundImage: `url(${gatewayBg})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {}}
         >
             <div className="relative w-24 h-24 flex items-center justify-center mb-4 hover:scale-105 transition-transform duration-500">
@@ -3256,7 +3247,7 @@ const BottomNav = ({
       left: 0,
       right: 0,
       bottom: 0,
-      zIndex: 50,
+      zIndex: 99999,
       paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
       boxSizing: 'border-box',
       backgroundColor: '#12285a',
@@ -7908,7 +7899,7 @@ const LocationDetailModal = ({ location, onClose, favorites = {}, toggleFavorite
   const theme = getCategoryTheme(location.category);
 
   return (
-    <div className="fixed inset-0 z-[1500] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto font-khmer">
+    <div className="fixed inset-0 z-[150] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto font-khmer">
        <div className="bg-white w-full max-w-lg rounded-[20px] overflow-hidden shadow-2xl flex flex-col max-h-[85vh] border border-slate-200 animate-in zoom-in-95 duration-300">
           <div className="relative w-full aspect-[16/10] bg-slate-100 shrink-0">
              <img src={location.image} className="w-full h-full object-cover object-center" alt="loc"/>
@@ -7979,7 +7970,7 @@ const LocationDetailModal = ({ location, onClose, favorites = {}, toggleFavorite
              </div>
           </div>
           
-          <div className="p-2.5 bg-slate-50 border-t border-slate-100 shrink-0 flex gap-2">
+          <div className="p-2.5 bg-slate-50 border-t border-slate-100 shrink-0 pb-safe flex gap-2">
              <button 
                 type="button"
                 onClick={() => onCallTrigger(location)} 
