@@ -501,7 +501,7 @@ body {
   height: 100%;
   min-height: 100%;
   overflow: hidden;
-  background-color: #12285a;
+  background-color: #ffffff;
 }
 #root {
   width: 100%;
@@ -1388,7 +1388,14 @@ useEffect(() => {
       document.documentElement.style.backgroundImage = '';
       document.body.style.backgroundImage = '';
       document.documentElement.style.backgroundColor = '#12285a';
-      document.body.style.backgroundColor = '#12285a';
+      document.body.style.backgroundColor = '#ffffff';
+      let themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (!themeMeta) {
+        themeMeta = document.createElement('meta');
+        themeMeta.name = 'theme-color';
+        document.head.appendChild(themeMeta);
+      }
+      themeMeta.content = '#ffffff';
     }
   }, [currentPage, gatewayBg, fullViewportHeight]);
 
@@ -3326,9 +3333,9 @@ const BottomNav = ({
       style={{
         position: 'relative',
         zIndex: 50,
-        height: '59px',
+        height: '70px',
         margin: 0,
-        paddingBottom: 0,
+        paddingBottom: '11px',
         boxSizing: 'border-box',
         backgroundColor: '#12285a',
         borderTop: '1px solid rgba(255,255,255,0.15)',
@@ -3362,7 +3369,7 @@ const BottomNav = ({
                   WebkitAppearance: 'none',
                   appearance: 'none',
                   opacity: 1,
-                  padding: '8px 4px 2px',
+                  padding: '6px 4px 2px',
                   cursor: 'pointer',
                   WebkitTapHighlightColor: 'transparent',
                 }}
