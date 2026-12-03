@@ -30,7 +30,7 @@ import {
   where,
   getDoc,
   getDocFromServer,
-  enableIndexedDbPersistence
+  memoryLocalCache
 } from 'firebase/firestore';
 import { 
    LineChart, Line, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList
@@ -436,15 +436,11 @@ let app, auth, db;
 try {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
-  
-  db = getFirestore(app);
-  
-  // PERFORMANCE FIX: បើកមុខងារ Native Offline Cache របស់ Firebase ដោយប្រើ API ស្តង់ដារ (Support គ្រប់ Version)
-  // អនុញ្ញាតឲ្យ App Load ទិន្នន័យពីទូរស័ព្ទបានភ្លាមៗ (Instant Load) ទោះបីអ៊ីនធឺណិតយឺតក៏ដោយ
   try {
-    enableIndexedDbPersistence(db).catch(() => {});
-  } catch (persistenceErr) {}
-
+    db = initializeFirestore(app, { localCache: memoryLocalCache() });
+  } catch (initErr) {
+    db = getFirestore(app);
+  }
 } catch (configError) {
   try {
     db = getFirestore(app);
