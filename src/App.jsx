@@ -1371,10 +1371,12 @@ useEffect(() => {
         document.documentElement.style.backgroundImage = `url(${gatewayBg})`;
         document.documentElement.style.backgroundSize = 'cover';
         document.documentElement.style.backgroundPosition = 'center top';
+        document.documentElement.style.backgroundRepeat = 'no-repeat';
         document.body.style.backgroundColor = '#ffffff';
         document.body.style.backgroundImage = `url(${gatewayBg})`;
         document.body.style.backgroundSize = 'cover';
         document.body.style.backgroundPosition = 'center top';
+        document.body.style.backgroundRepeat = 'no-repeat';
       } else {
         document.documentElement.style.backgroundImage = '';
         document.body.style.backgroundImage = '';
@@ -2745,20 +2747,13 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
         style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
       >
         {gatewayBg && (
-          <>
-            <img
-              src={gatewayBg}
-              alt=""
-              aria-hidden="true"
-              className="fixed top-0 left-0 right-0 w-full object-cover object-top pointer-events-none select-none z-0"
-              style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
-            />
-            <div
-              aria-hidden="true"
-              className="fixed top-0 left-0 right-0 pointer-events-none z-[150]"
-              style={{ height: 'env(safe-area-inset-top, 0px)', background: 'rgba(255,255,255,0.004)' }}
-            />
-          </>
+          <img
+            src={gatewayBg}
+            alt=""
+            aria-hidden="true"
+            className="fixed top-0 left-0 right-0 w-full object-cover object-top pointer-events-none select-none z-0"
+            style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
+          />
         )}
         {cosmicTheme && <StarryGalaxyCanvas />}
 
@@ -3341,9 +3336,9 @@ const BottomNav = ({
       style={{
         position: 'relative',
         zIndex: 50,
-        height: '76px',
+        height: '83px',
         margin: 0,
-        paddingBottom: '17px',
+        paddingBottom: '24px',
         boxSizing: 'border-box',
         backgroundColor: '#12285a',
         borderTop: '1px solid rgba(255,255,255,0.15)',
@@ -3426,6 +3421,7 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
 
     return (
         <div className="bg-white border-b border-slate-200 pt-[calc(env(safe-area-inset-top,8px)+12px)] px-4 pb-4 shadow-sm relative z-40 shrink-0 w-full">
+           <div aria-hidden="true" className="md:hidden fixed top-0 left-0 right-0 bg-white pointer-events-none z-[45]" style={{ height: 'env(safe-area-inset-top, 0px)' }} />
            <div className="flex justify-between items-center mb-3">
               <div className="flex items-center gap-2">
                  <div className="w-8 h-8 bg-white rounded-full flex items-center justify-center overflow-hidden p-0.5 border border-slate-100">
