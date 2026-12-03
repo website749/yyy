@@ -497,16 +497,15 @@ html {
 body {
   margin: 0;
   padding: 0;
-  position: fixed;
-  inset: 0;
   width: 100%;
-  height: 100dvh;
+  height: 100%;
+  min-height: 100%;
   overflow: hidden;
-  background-color: #ffffff;
+  background-color: #12285a;
 }
 #root {
   width: 100%;
-  height: 100dvh;
+  height: 100%;
   overflow: hidden;
 }
 .bottom-nav-btn,
@@ -1319,6 +1318,22 @@ export default function App() {
       setTimeout(() => setToast(null), duration); 
   };
 
+  const computeFullViewportHeight = () => {
+    if (typeof window === 'undefined') return '100dvh';
+    const isStandalone = window.navigator.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches || window.matchMedia?.('(display-mode: fullscreen)').matches;
+    const isIOS = /iPad|iPhone|iPod/.test(window.navigator.userAgent || '') || (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
+    const isPortraitMobile = window.innerWidth < 768 && window.innerHeight > window.innerWidth;
+    const screenH = window.screen?.height || 0;
+    const innerH = window.innerHeight || 0;
+    const diff = screenH - innerH;
+    if ((isStandalone || (isIOS && isPortraitMobile)) && diff >= 0 && diff <= 90 && screenH > 0) {
+      return `${screenH}px`;
+    }
+    return isStandalone ? '100lvh' : '100dvh';
+  };
+
+  const [fullViewportHeight, setFullViewportHeight] = useState(computeFullViewportHeight);
+
 useEffect(() => { 
     let meta = document.querySelector('meta[name="viewport"]');
     if (!meta) { 
@@ -1327,13 +1342,27 @@ useEffect(() => {
     meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, viewport-fit=cover';
     injectStyles(); 
     startAutoTranslate();
+
+    const updateViewportHeight = () => {
+      setFullViewportHeight(computeFullViewportHeight());
+    };
+    updateViewportHeight();
+    window.addEventListener('resize', updateViewportHeight);
+    window.addEventListener('orientationchange', updateViewportHeight);
+    return () => {
+      window.removeEventListener('resize', updateViewportHeight);
+      window.removeEventListener('orientationchange', updateViewportHeight);
+    };
   }, []);
 
   useEffect(() => {
     const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
     const rootEl = document.getElementById('root');
+    if (existingThemeMeta) existingThemeMeta.remove();
+    document.documentElement.style.height = fullViewportHeight;
+    document.body.style.height = fullViewportHeight;
+    if (rootEl) rootEl.style.height = fullViewportHeight;
     if (currentPage === 'gateway') {
-      if (existingThemeMeta) existingThemeMeta.remove();
       document.body.style.position = 'relative';
       document.body.style.overflow = 'clip';
       if (rootEl) rootEl.style.overflow = 'visible';
@@ -1359,16 +1388,9 @@ useEffect(() => {
       document.documentElement.style.backgroundImage = '';
       document.body.style.backgroundImage = '';
       document.documentElement.style.backgroundColor = '#12285a';
-      document.body.style.backgroundColor = '#ffffff';
-      let themeMeta = existingThemeMeta;
-      if (!themeMeta) {
-        themeMeta = document.createElement('meta');
-        themeMeta.name = 'theme-color';
-        document.head.appendChild(themeMeta);
-      }
-      themeMeta.content = '#ffffff';
+      document.body.style.backgroundColor = '#12285a';
     }
-  }, [currentPage, gatewayBg]);
+  }, [currentPage, gatewayBg, fullViewportHeight]);
 
   useEffect(() => {
     const handleVisitorStats = async () => {
@@ -2712,7 +2734,8 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   if (currentPage === 'gateway') {
     return (
       <div
-        className={`relative z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full h-[100dvh] min-h-[100dvh] overflow-x-clip`}
+        className={`relative z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full overflow-x-clip`}
+        style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
       >
         {gatewayBg && (
           <img
@@ -2804,8 +2827,8 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
 
   return (
     <div 
-      className="w-full h-full min-h-[100dvh] font-khmer flex flex-col md:flex-row overflow-hidden relative" 
-      style={{ backgroundColor: customBg }}
+      className="w-full font-khmer flex flex-col md:flex-row overflow-hidden relative" 
+      style={{ backgroundColor: customBg, height: fullViewportHeight, minHeight: fullViewportHeight }}
     >
       
       {toast && (
@@ -2819,7 +2842,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
 
       <Sidebar currentView={currentView} setCurrentView={setCurrentView} isAdmin={isAdmin} appLogo={appLogo} />
 
-      <main className="flex-1 flex flex-col min-w-0 h-full relative bg-transparent md:bg-black/5 shadow-inner z-20">
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 md:h-full relative bg-transparent md:bg-black/5 shadow-inner z-20">
         {!(currentView === 'chat' && activeChatUser) && (
           <TopHeader 
               setCurrentPage={setCurrentPage} notifications={myNotifications} notificationsOpen={notificationsOpen} 
@@ -3299,12 +3322,9 @@ const BottomNav = ({
 
   return (
   <div
-    className="md:hidden"
+    className="md:hidden shrink-0 w-full"
       style={{
-        position: 'fixed',
-        left: 0,
-        right: 0,
-        bottom: 0,
+        position: 'relative',
         zIndex: 50,
         height: '59px',
         margin: 0,
@@ -3342,7 +3362,7 @@ const BottomNav = ({
                   WebkitAppearance: 'none',
                   appearance: 'none',
                   opacity: 1,
-                  padding: '10px 4px 0',
+                  padding: '8px 4px 2px',
                   cursor: 'pointer',
                   WebkitTapHighlightColor: 'transparent',
                 }}
