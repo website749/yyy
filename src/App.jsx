@@ -490,7 +490,7 @@ html {
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: #ffffff;
+  background-color: #12285a; /* ដូចពណ៌ BottomNav */
   color-scheme: light only;
   overscroll-behavior-y: none;
 }
@@ -500,14 +500,29 @@ body {
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   overflow: hidden;
   background-color: #ffffff;
 }
 #root {
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   overflow: hidden;
+}
+.bottom-nav-btn,
+.bottom-nav-btn:hover,
+.bottom-nav-btn:focus,
+.bottom-nav-btn:focus-visible,
+.bottom-nav-btn:active {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  -webkit-tap-highlight-color: transparent !important;
 }
 .font-khmer { 
   font-family: var(--font-khmer); 
@@ -1343,7 +1358,7 @@ useEffect(() => {
       if (rootEl) rootEl.style.overflow = '';
       document.documentElement.style.backgroundImage = '';
       document.body.style.backgroundImage = '';
-      document.documentElement.style.backgroundColor = '#ffffff';
+      document.documentElement.style.backgroundColor = '#12285a';
       document.body.style.backgroundColor = '#ffffff';
       let themeMeta = existingThemeMeta;
       if (!themeMeta) {
@@ -3285,50 +3300,53 @@ const BottomNav = ({
   return (
   <div
     className="md:hidden"
-    style={{
-      position: 'fixed',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      zIndex: 50,
-      height: '59px',
-      paddingBottom: 0,
-      boxSizing: 'border-box',
-      backgroundColor: '#12285a',
-      borderTop: '1px solid rgba(255,255,255,0.15)',
-    }}
-  >
-    <div
-      className="flex justify-around items-center w-full"
-      style={{ height: '59px', margin: 0, padding: 0 }}
+      style={{
+        position: 'fixed',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 50,
+        height: '59px',
+        margin: 0,
+        paddingBottom: 0,
+        boxSizing: 'border-box',
+        backgroundColor: '#12285a',
+        borderTop: '1px solid rgba(255,255,255,0.15)',
+      }}
     >
-        {navItems.map((item) => {
-          const isActive = currentView === item.id;
-          const Icon = item.icon;
+      <div
+        className="flex justify-around items-center w-full"
+        style={{ height: '59px', margin: 0, padding: 0 }}
+      >
+          {navItems.map((item) => {
+            const isActive = currentView === item.id;
+            const Icon = item.icon;
 
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setCurrentView(item.id)}
-              aria-label={item.label}
-              aria-current={isActive ? 'page' : undefined}
-              className="flex-1 h-full flex flex-col items-center justify-center gap-1 bg-transparent! border-0! shadow-none! rounded-none! outline-none! active:scale-95 select-none transition-transform"
-              style={{
-                minWidth: 0,
-                color: isActive ? '#38BDF8' : '#FFFFFF',
-                backgroundColor: 'transparent',
-                border: 'none',
-                boxShadow: 'none',
-                outline: 'none',
-                WebkitAppearance: 'none',
-                appearance: 'none',
-                opacity: 1,
-                padding: '8px 4px 2px',
-                cursor: 'pointer',
-                WebkitTapHighlightColor: 'transparent',
-              }}
-            >
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setCurrentView(item.id)}
+                aria-label={item.label}
+                aria-current={isActive ? 'page' : undefined}
+                className="bottom-nav-btn flex-1 h-full flex flex-col items-center justify-center gap-1 bg-transparent! border-0! shadow-none! rounded-none! outline-none! active:scale-95 select-none transition-transform"
+                style={{
+                  minWidth: 0,
+                  color: isActive ? '#38BDF8' : '#FFFFFF',
+                  background: 'transparent',
+                  backgroundColor: 'transparent',
+                  backgroundImage: 'none',
+                  border: 'none',
+                  boxShadow: 'none',
+                  outline: 'none',
+                  WebkitAppearance: 'none',
+                  appearance: 'none',
+                  opacity: 1,
+                  padding: '10px 4px 0',
+                  cursor: 'pointer',
+                  WebkitTapHighlightColor: 'transparent',
+                }}
+              >
               <Icon
                 className="w-6 h-6 shrink-0"
                 style={{
