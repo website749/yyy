@@ -481,7 +481,7 @@ const injectStyles = () => {
   --theme-blue: #0ea5e9; 
 }
 * { 
-  -webkit-tap-highlight-color: tFransparent; 
+  -webkit-tap-highlight-color: transparent; 
   box-sizing: border-box; 
 }
 
@@ -1316,8 +1316,12 @@ useEffect(() => {
 
   useEffect(() => {
     const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
+    const rootEl = document.getElementById('root');
     if (currentPage === 'gateway') {
       if (existingThemeMeta) existingThemeMeta.remove();
+      document.body.style.position = 'relative';
+      document.body.style.overflow = 'clip';
+      if (rootEl) rootEl.style.overflow = 'visible';
       if (gatewayBg) {
         document.documentElement.style.backgroundColor = '#eaeaea';
         document.documentElement.style.backgroundImage = `url(${gatewayBg})`;
@@ -1334,6 +1338,9 @@ useEffect(() => {
         document.body.style.backgroundColor = '#ffffff';
       }
     } else {
+      document.body.style.position = '';
+      document.body.style.overflow = '';
+      if (rootEl) rootEl.style.overflow = '';
       document.documentElement.style.backgroundImage = '';
       document.body.style.backgroundImage = '';
       document.documentElement.style.backgroundColor = '#ffffff';
@@ -2690,9 +2697,16 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   if (currentPage === 'gateway') {
     return (
       <div
-        className={`fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full h-full overflow-hidden`}
-        style={gatewayBg ? { backgroundImage: `url(${gatewayBg})`, backgroundSize: 'cover', backgroundPosition: 'center top' } : {}}
+        className={`relative z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full h-[100dvh] min-h-[100dvh] overflow-x-clip`}
       >
+        {gatewayBg && (
+          <img
+            src={gatewayBg}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover object-top pointer-events-none select-none z-0"
+          />
+        )}
         {cosmicTheme && <StarryGalaxyCanvas />}
 
         <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),28px)+8px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
@@ -2744,7 +2758,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
         </div>
 
         {showRegModal && (
-            <div className="absolute inset-0 z-50 bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
+            <div className="fixed inset-0 z-[500] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
                 <div className="bg-white w-full max-w-xs rounded-[24px] p-6 shadow-2xl flex flex-col items-center text-center border border-slate-100 relative">
                     <button onClick={()=>setShowRegModal(false)} className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-slate-700 bg-slate-50 rounded-full"><X className="w-4 h-4"/></button>
                     <div className="w-16 h-16 bg-sky-50 text-[#38BDF8] rounded-full flex items-center justify-center mb-4 border border-sky-100">
@@ -3277,7 +3291,8 @@ const BottomNav = ({
       right: 0,
       bottom: 0,
       zIndex: 50,
-      paddingBottom: '6px',
+      height: '59px',
+      paddingBottom: 0,
       boxSizing: 'border-box',
       backgroundColor: '#12285a',
       borderTop: '1px solid rgba(255,255,255,0.15)',
@@ -3285,7 +3300,7 @@ const BottomNav = ({
   >
     <div
       className="flex justify-around items-center w-full"
-      style={{ height: '56px', margin: 0, padding: 0 }}
+      style={{ height: '59px', margin: 0, padding: 0 }}
     >
         {navItems.map((item) => {
           const isActive = currentView === item.id;
@@ -3298,12 +3313,18 @@ const BottomNav = ({
               onClick={() => setCurrentView(item.id)}
               aria-label={item.label}
               aria-current={isActive ? 'page' : undefined}
-              className="flex-1 h-full flex flex-col items-center justify-center gap-1 !bg-transparent !border-0 !shadow-none !rounded-none active:scale-95 select-none transition-transform"
+              className="flex-1 h-full flex flex-col items-center justify-center gap-1 bg-transparent! border-0! shadow-none! rounded-none! outline-none! active:scale-95 select-none transition-transform"
               style={{
                 minWidth: 0,
                 color: isActive ? '#38BDF8' : '#FFFFFF',
+                backgroundColor: 'transparent',
+                border: 'none',
+                boxShadow: 'none',
+                outline: 'none',
+                WebkitAppearance: 'none',
+                appearance: 'none',
                 opacity: 1,
-                padding: '4px 4px 0',
+                padding: '8px 4px 2px',
                 cursor: 'pointer',
                 WebkitTapHighlightColor: 'transparent',
               }}
