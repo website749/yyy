@@ -490,7 +490,7 @@ html {
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: #12285a; /* ដូចពណ៌ BottomNav */
+  background-color: #ffffff;
   color-scheme: light only;
   overscroll-behavior-y: none;
 }
@@ -1363,15 +1363,15 @@ useEffect(() => {
     document.body.style.height = fullViewportHeight;
     if (rootEl) rootEl.style.height = fullViewportHeight;
     if (currentPage === 'gateway') {
-      document.body.style.position = 'relative';
-      document.body.style.overflow = 'clip';
-      if (rootEl) rootEl.style.overflow = 'visible';
+      document.body.style.position = '';
+      document.body.style.overflow = 'hidden';
+      if (rootEl) rootEl.style.overflow = 'hidden';
       if (gatewayBg) {
-        document.documentElement.style.backgroundColor = '#eaeaea';
+        document.documentElement.style.backgroundColor = '#ffffff';
         document.documentElement.style.backgroundImage = `url(${gatewayBg})`;
         document.documentElement.style.backgroundSize = 'cover';
         document.documentElement.style.backgroundPosition = 'center top';
-        document.body.style.backgroundColor = '#eaeaea';
+        document.body.style.backgroundColor = '#ffffff';
         document.body.style.backgroundImage = `url(${gatewayBg})`;
         document.body.style.backgroundSize = 'cover';
         document.body.style.backgroundPosition = 'center top';
@@ -1387,7 +1387,7 @@ useEffect(() => {
       if (rootEl) rootEl.style.overflow = '';
       document.documentElement.style.backgroundImage = '';
       document.body.style.backgroundImage = '';
-      document.documentElement.style.backgroundColor = '#12285a';
+      document.documentElement.style.backgroundColor = '#ffffff';
       document.body.style.backgroundColor = '#ffffff';
       let themeMeta = document.querySelector('meta[name="theme-color"]');
       if (!themeMeta) {
@@ -2741,16 +2741,24 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   if (currentPage === 'gateway') {
     return (
       <div
-        className={`relative z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full overflow-x-clip`}
+        className={`relative z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full overflow-hidden`}
         style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
       >
         {gatewayBg && (
-          <img
-            src={gatewayBg}
-            alt=""
-            aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-cover object-top pointer-events-none select-none z-0"
-          />
+          <>
+            <img
+              src={gatewayBg}
+              alt=""
+              aria-hidden="true"
+              className="fixed top-0 left-0 right-0 w-full object-cover object-top pointer-events-none select-none z-0"
+              style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
+            />
+            <div
+              aria-hidden="true"
+              className="fixed top-0 left-0 right-0 pointer-events-none z-[150]"
+              style={{ height: 'env(safe-area-inset-top, 0px)', background: 'rgba(255,255,255,0.004)' }}
+            />
+          </>
         )}
         {cosmicTheme && <StarryGalaxyCanvas />}
 
@@ -3333,9 +3341,9 @@ const BottomNav = ({
       style={{
         position: 'relative',
         zIndex: 50,
-        height: '70px',
+        height: '76px',
         margin: 0,
-        paddingBottom: '11px',
+        paddingBottom: '17px',
         boxSizing: 'border-box',
         backgroundColor: '#12285a',
         borderTop: '1px solid rgba(255,255,255,0.15)',
