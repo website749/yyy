@@ -30,7 +30,7 @@ import {
   where,
   getDoc,
   getDocFromServer,
-  memoryLocalCache
+  enableIndexedDbPersistence
 } from 'firebase/firestore';
 import { 
    LineChart, Line, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList
@@ -436,11 +436,15 @@ let app, auth, db;
 try {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
+  
+  db = getFirestore(app);
+  
+  // PERFORMANCE FIX: បើកមុខងារ Native Offline Cache របស់ Firebase ដោយប្រើ API ស្តង់ដារ (Support គ្រប់ Version)
+  // អនុញ្ញាតឲ្យ App Load ទិន្នន័យពីទូរស័ព្ទបានភ្លាមៗ (Instant Load) ទោះបីអ៊ីនធឺណិតយឺតក៏ដោយ
   try {
-    db = initializeFirestore(app, { localCache: memoryLocalCache() });
-  } catch (initErr) {
-    db = getFirestore(app);
-  }
+    enableIndexedDbPersistence(db).catch(() => {});
+  } catch (persistenceErr) {}
+
 } catch (configError) {
   try {
     db = getFirestore(app);
@@ -1317,26 +1321,7 @@ useEffect(() => {
     const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
     if (currentPage === 'gateway') {
       if (existingThemeMeta) existingThemeMeta.remove();
-      if (gatewayBg) {
-        document.documentElement.style.backgroundColor = '#eaeaea';
-        document.documentElement.style.backgroundImage = `url(${gatewayBg})`;
-        document.documentElement.style.backgroundSize = 'cover';
-        document.documentElement.style.backgroundPosition = 'center top';
-        document.body.style.backgroundColor = '#eaeaea';
-        document.body.style.backgroundImage = `url(${gatewayBg})`;
-        document.body.style.backgroundSize = 'cover';
-        document.body.style.backgroundPosition = 'center top';
-      } else {
-        document.documentElement.style.backgroundImage = '';
-        document.body.style.backgroundImage = '';
-        document.documentElement.style.backgroundColor = '#ffffff';
-        document.body.style.backgroundColor = '#ffffff';
-      }
     } else {
-      document.documentElement.style.backgroundImage = '';
-      document.body.style.backgroundImage = '';
-      document.documentElement.style.backgroundColor = '#ffffff';
-      document.body.style.backgroundColor = '#ffffff';
       let themeMeta = existingThemeMeta;
       if (!themeMeta) {
         themeMeta = document.createElement('meta');
@@ -1345,7 +1330,7 @@ useEffect(() => {
       }
       themeMeta.content = '#ffffff';
     }
-  }, [currentPage, gatewayBg]);
+  }, [currentPage]);
 
   useEffect(() => {
     const handleVisitorStats = async () => {
@@ -2688,10 +2673,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
   
   if (currentPage === 'gateway') {
     return (
-      <div
-        className={`fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer ${gatewayBg ? 'bg-transparent' : 'bg-white'} text-slate-800 w-full h-full overflow-hidden`}
-        style={gatewayBg ? { backgroundImage: `url(${gatewayBg})`, backgroundSize: 'cover', backgroundPosition: 'center top' } : {}}
-      >
+      <div className="fixed inset-0 z-[100] flex flex-col md:flex-row font-khmer bg-white text-slate-800 animate-in fade-in duration-500 w-full h-full overflow-hidden">
         {cosmicTheme && <StarryGalaxyCanvas />}
 
         <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),28px)+8px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
@@ -2699,7 +2681,10 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
             <button onClick={() => { setLanguage('en'); applyAppLanguage('en'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'en' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>EN</button>
         </div>
 
-        <div className="flex-1 w-full bg-transparent flex flex-col items-center justify-center pt-[calc(max(env(safe-area-inset-top,0px),24px)+16px)] md:pt-0 z-10">
+        <div 
+          className="flex-1 w-full bg-transparent flex flex-col items-center justify-center pt-[calc(max(env(safe-area-inset-top,0px),24px)+16px)] md:pt-0 z-10"
+          style={gatewayBg ? { backgroundImage: `url(${gatewayBg})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {}}
+        >
             <div className="relative w-24 h-24 flex items-center justify-center mb-4 hover:scale-105 transition-transform duration-500">
                 <Hexagon className="absolute inset-0 w-full h-full text-[#0F2B5C] fill-transparent stroke-[1.5px] rotate-90" />
                 <Hexagon className="absolute inset-0 w-full h-full text-[#0F2B5C] fill-[#0F2B5C] stroke-none rotate-90 scale-90" />
