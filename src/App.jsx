@@ -35,7 +35,9 @@ import {
 import { 
    LineChart, Line, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList
 } from 'recharts';
-import { Volume2, VolumeX, Megaphone, Download, Save } from 'lucide-react';
+import { Volume2, VolumeX, Megaphone, Download, Save, Smartphone } from 'lucide-react';
+import { loadFastCacheSync, loadFastCacheIDB, saveFastCache, stripHeavyLocations, stripHeavyUsers, stripHeavyChats } from './fastCache.js';
+import { I18N_EXTRA, I18N_EXACT_ONLY, convertKhmerDigits } from './i18nExtra.js';
 // Safe string casting utility to prevent null-pointers
 export function safeStr(val, fallback = '') {
   if (val === null || val === undefined) return fallback;
@@ -68,14 +70,25 @@ let lastPingTimestamp = 0;
 const getUnlockedAudioCtx = () => {
   const C = window.AudioContext || window.webkitAudioContext;
   if (!C) return null;
-  if (!sharedAudioCtx) sharedAudioCtx = new C();
-  if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume().catch(() => {});
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') sharedAudioCtx = new C();
+  if (sharedAudioCtx.state === 'suspended' || sharedAudioCtx.state === 'interrupted') {
+    sharedAudioCtx.resume().catch(() => {});
+  }
   return sharedAudioCtx;
 };
 if (typeof window !== 'undefined') {
-  ['touchstart', 'click', 'keydown'].forEach(ev =>
-    window.addEventListener(ev, () => getUnlockedAudioCtx(), { once: true, passive: true })
+  const _unlockAudio = () => {
+    try {
+      const ctx = getUnlockedAudioCtx();
+      if (ctx && ctx.state === 'running') return;
+    } catch {}
+  };
+  ['touchstart', 'pointerdown', 'click', 'keydown'].forEach(ev =>
+    window.addEventListener(ev, _unlockAudio, { passive: true })
   );
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') _unlockAudio();
+  });
 }
 
 // High-fidelity standard audio context notifier ("Ping" sound)
@@ -118,7 +131,7 @@ const playPingSound = () => {
       }, 100);
     };
 
-    if (ctx.state === 'suspended') {
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       ctx.resume().then(triggerTones).catch(() => {});
     } else {
       triggerTones();
@@ -126,11 +139,14 @@ const playPingSound = () => {
   } catch (e) {}
 };
 
-// Draw Messenger-style red notification badge onto Web App icon (favicon / apple-touch-icon) & title
+// Draw Messenger-style red notification badge onto Web App icon (favicon) & title
 const BASE_APP_TITLE = 'វិទ្យាល័យស្តៅសន្តិភាព - ប្រព័ន្ធទិន្នន័យភូមិ-ឃុំ';
+const BASE_APP_TITLE_EN = 'Sdao Santepheap High School - Village-Commune Data System';
 const updateWebAppIconBadge = (count, logoUrl) => {
   try {
-    document.title = count > 0 ? `(${count}) ${BASE_APP_TITLE}` : BASE_APP_TITLE;
+    const isEn = typeof localStorage !== 'undefined' && localStorage.getItem('tp_app_lang') === 'en';
+    const baseTitle = isEn ? BASE_APP_TITLE_EN : BASE_APP_TITLE;
+    document.title = count > 0 ? `(${count}) ${baseTitle}` : baseTitle;
 
     const applyLinkIcon = (rels, dataUrl) => {
       rels.forEach(relType => {
@@ -237,7 +253,6 @@ const updateWebAppIconBadge = (count, logoUrl) => {
           aCtx.textBaseline = 'middle';
           aCtx.fillText('ស', 128, 136);
         }
-        drawBadge(aCtx, 256);
         applyLinkIcon(['apple-touch-icon'], appleCanvas.toDataURL('image/png'));
       }
     };
@@ -363,13 +378,137 @@ const verifyAdminPassword = async (inputPwd) => {
 
 const getClientIP = async () => {
     try {
-        const res = await fetch('https://api.ipify.org?format=json');
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+        const res = await fetch('https://api.ipify.org?format=json', controller ? { signal: controller.signal } : undefined);
+        if (timer) clearTimeout(timer);
         const data = await res.json();
-        return data.ip;
+        return data.ip || 'Unknown IP';
     } catch (e) { return 'Unknown IP'; }
 };
 
-const getDeviceInfo = () => navigator.userAgent.substring(0, 100);
+const getDeviceInfo = () => (navigator.userAgent || 'Unknown Device').substring(0, 120);
+
+const getDetailedDeviceInfo = (deviceId = '') => {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+  let os = 'Unknown OS';
+  let model = 'Unknown Device';
+  let deviceType = 'Desktop';
+
+  const isIPad = /iPad/.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  if (/iPhone/.test(ua)) {
+    const m = ua.match(/iPhone OS ([\d_]+)/);
+    os = m ? `iOS ${m[1].replace(/_/g, '.')}` : 'iOS';
+    model = 'iPhone';
+    deviceType = 'Mobile';
+  } else if (isIPad) {
+    const m = ua.match(/OS ([\d_]+)/);
+    os = m ? `iPadOS ${m[1].replace(/_/g, '.')}` : 'iPadOS';
+    model = 'iPad';
+    deviceType = 'Tablet';
+  } else if (/Android/i.test(ua)) {
+    const mv = ua.match(/Android\s+([\d.]+)/i);
+    os = mv ? `Android ${mv[1]}` : 'Android';
+    const mm = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|[;)])/i);
+    model = mm && mm[1] ? mm[1].trim() : 'Android Phone';
+    deviceType = /Mobile/i.test(ua) ? 'Mobile' : 'Tablet';
+  } else if (/Windows NT/i.test(ua)) {
+    os = 'Windows';
+    model = 'Windows PC';
+  } else if (/Mac OS X/i.test(ua)) {
+    const m = ua.match(/Mac OS X ([\d_]+)/);
+    os = m ? `macOS ${m[1].replace(/_/g, '.')}` : 'macOS';
+    model = 'Mac';
+  } else if (/Linux/i.test(ua)) {
+    os = 'Linux';
+    model = 'Linux PC';
+  }
+
+  let browser = 'Browser';
+  if (/FBAN|FBAV/i.test(ua)) browser = 'Facebook In-App';
+  else if (/Telegram/i.test(ua)) browser = 'Telegram In-App';
+  else if (/EdgA?|EdgiOS/i.test(ua)) browser = 'Edge';
+  else if (/CriOS|Chrome/i.test(ua) && !/OPR|Edg/i.test(ua)) browser = 'Chrome';
+  else if (/FxiOS|Firefox/i.test(ua)) browser = 'Firefox';
+  else if (/Safari/i.test(ua)) browser = 'Safari';
+
+  const isPWA = typeof window !== 'undefined' && (
+    window.navigator.standalone === true ||
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    window.matchMedia?.('(display-mode: fullscreen)').matches
+  );
+  const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+  const screenStr = (typeof window !== 'undefined' && window.screen)
+    ? `${window.screen.width}x${window.screen.height} @${dpr}x`
+    : 'Unknown';
+  let timezone = 'Unknown';
+  try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unknown'; } catch {}
+  const resolvedId = deviceId || (typeof localStorage !== 'undefined' ? localStorage.getItem('tp_cambodia_device_id') : '') || 'unknown_device';
+
+  return {
+    deviceId: resolvedId,
+    deviceName: `${model} • ${os} • ${browser}`,
+    model,
+    os,
+    browser,
+    deviceType,
+    isPWA: Boolean(isPWA),
+    screen: screenStr,
+    platform: navigator.platform || 'Unknown',
+    language: navigator.language || 'Unknown',
+    timezone,
+    cores: navigator.hardwareConcurrency || null,
+    userAgent: ua.substring(0, 320),
+  };
+};
+
+// Persistent GPS permission & cached coordinates helpers (prevents repeated prompts on return visits)
+const GPS_PERM_KEY = 'tp_gps_permission';
+const GPS_CACHE_KEY = 'tp_gps_last_coords';
+const readCachedGps = () => {
+  try {
+    const raw = localStorage.getItem(GPS_CACHE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))) {
+      return {
+        lat: Number(p.lat),
+        lng: Number(p.lng),
+        accuracy: Number.isFinite(Number(p.accuracy)) ? Number(p.accuracy) : null,
+        updatedAt: Number(p.updatedAt) || Date.now(),
+      };
+    }
+  } catch {}
+  return null;
+};
+const saveCachedGps = (coords) => {
+  try {
+    if (!coords || !Number.isFinite(Number(coords.lat)) || !Number.isFinite(Number(coords.lng))) return;
+    localStorage.setItem(GPS_PERM_KEY, 'granted');
+    localStorage.setItem(GPS_CACHE_KEY, JSON.stringify({
+      lat: Number(coords.lat),
+      lng: Number(coords.lng),
+      accuracy: Number.isFinite(Number(coords.accuracy)) ? Math.round(Number(coords.accuracy)) : null,
+      updatedAt: Number(coords.updatedAt) || Date.now(),
+    }));
+  } catch {}
+};
+const queryGpsPermission = async () => {
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      const res = await navigator.permissions.query({ name: 'geolocation' });
+      if (res && res.state) return res.state; // 'granted' | 'denied' | 'prompt'
+    }
+  } catch {}
+  return 'unknown';
+};
+const isSlowConnection = () => {
+  try {
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (!conn) return false;
+    return Boolean(conn.saveData) || ['slow-2g', '2g', '3g'].includes(conn.effectiveType);
+  } catch { return false; }
+};
 
 // Detect Cambodian telecom operator for better UX
 const getTelecomOperator = (phone) => {
@@ -437,7 +576,10 @@ try {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
   try {
-    db = initializeFirestore(app, { localCache: memoryLocalCache() });
+    db = initializeFirestore(app, {
+      localCache: memoryLocalCache(),
+      experimentalAutoDetectLongPolling: true,
+    });
   } catch (initErr) {
     db = getFirestore(app);
   }
@@ -471,10 +613,6 @@ const injectStyles = () => {
     document.head.appendChild(styleEl); 
   }
   styleEl.innerHTML = `
-    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Khmer:wght@300;400;500;600;700;800;900&display=swap');
-    @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@800&display=swap');
-    @import url('https://fonts.googleapis.com/css2?family=Moul&display=swap');
-    
    :root { 
   --font-khmer: 'Noto Sans Khmer', sans-serif; 
   --theme-dark-blue: #0F2B5C; 
@@ -574,6 +712,30 @@ input, textarea, select {
 
 @keyframes bell-ring{0%,100%{transform:rotate(0)}15%{transform:rotate(14deg)}30%{transform:rotate(-12deg)}45%{transform:rotate(8deg)}60%{transform:rotate(-4deg)}}
 .bell-ring{animation:bell-ring 1.2s ease-in-out infinite;transform-origin:top center}
+
+/* Keep TopHeader & ChatView header crisp below iOS 26 progressive status-bar blur */
+.top-app-header,
+.chat-top-header {
+  background-color: #ffffff !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+@media (display-mode: standalone) and (max-width: 767px) {
+  .top-app-header,
+  .chat-top-header {
+    padding-top: calc(env(safe-area-inset-top, 44px) + 40px) !important;
+  }
+}
+@media (max-width: 767px) {
+  html.is-ios-standalone .top-app-header,
+  html.is-ios-standalone .chat-top-header {
+    padding-top: calc(env(safe-area-inset-top, 44px) + 40px) !important;
+  }
+  html.is-ios-mobile:not(.is-ios-standalone) .top-app-header,
+  html.is-ios-mobile:not(.is-ios-standalone) .chat-top-header {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 20px) !important;
+  }
+}
 
   `;
 };
@@ -676,16 +838,35 @@ const LocationRouteMap = ({ senderCoords, receiverCoords }) => {
     if (receiverCoords) {
       setLocalReceiver(receiverCoords);
     } else {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setLocalReceiver({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        },
-        () => {
-          // Default backup to Siem Reap coordinates if denied
-          setLocalReceiver({ lat: 13.3622, lng: 103.8590 });
-        },
-        { enableHighAccuracy: true, timeout: 5000 }
-      );
+      const cached = readCachedGps();
+      if (cached) {
+        setLocalReceiver({ lat: cached.lat, lng: cached.lng });
+      }
+      (async () => {
+        if (!navigator.geolocation) {
+          if (!cached) setLocalReceiver({ lat: 13.3622, lng: 103.8590 });
+          return;
+        }
+        const perm = await queryGpsPermission();
+        const savedPerm = localStorage.getItem(GPS_PERM_KEY);
+        if (perm === 'denied' || (perm === 'prompt' && savedPerm === 'granted' && cached)) {
+          if (!cached) setLocalReceiver({ lat: 13.3622, lng: 103.8590 });
+          return;
+        }
+        if (perm === 'granted' || !cached) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              const c = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+              saveCachedGps(c);
+              setLocalReceiver({ lat: c.lat, lng: c.lng });
+            },
+            () => {
+              if (!cached) setLocalReceiver({ lat: 13.3622, lng: 103.8590 });
+            },
+            { enableHighAccuracy: true, timeout: 6000, maximumAge: 15000 }
+          );
+        }
+      })();
     }
   }, [receiverCoords]);
 
@@ -1006,7 +1187,7 @@ const I18N = {
   'សម្អាត Logs ទាំងអស់':'Clear all logs','គ្មានសកម្មភាពគួរឱ្យសង្ស័យឡើយ ✅':'No suspicious activity ✅','ការកំណត់ចលនាទំព័រដើម & UI':'Home animation & UI settings','មុខងារឆាត និងផ្ញើសារ':'Chat & messaging','ចលនាគ្រាប់ផ្កាយ Cosmic Theme':'Cosmic Theme star animation',
   'សំណើររង់ចាំ (Pending:':'Pending requests (','គ្មានសំណើរថ្មីទេ':'No new requests','ព្រម ':'Approve ','មិនព្រម':'Reject','យល់ព្រម':'Approve','សំណើសម្រុះសម្រួលទណ្ឌកម្ម (Appeals List)':'Penalty Appeals List','គ្មានសំណើរសុំសម្រុះសម្រួលថ្មីទេ':'No new appeals',
   'រចនាសម្ព័ន្ធទីតាំង (រតនមណ្ឌល)':'Location structure (Ratanak Mondul)','បន្ថែមឃុំថ្មី':'Add new commune','បន្ថែមភូមិថ្មី':'Add new village','ឈ្មោះឃុំ...':'Commune name...','ឈ្មោះភូមិ...':'Village name...','ជ្រើសរើសឃុំ...':'Select commune...','គ្មានភូមិ':'No villages','ស្រុករតនមណ្ឌល ':'Ratanak Mondul ','១. ស្រុករតនមណ្ឌល':'1. Ratanak Mondul District','២. ស្រុកផ្សេងៗ':'2. Other Districts',
-  'កែប្រែទិន្នន័យទីតាំង':'Edit location data','ព័ត៌មានទំនាក់ទំនង (JSON Editor)':'Contacts (JSON Editor)','ប្រភេទ Category *':'Category *',
+  'កែប្រែទិន្នន័យទីតាំង':'Edit location data','ព័ត៌មានទំនាក់ទំនង (JSON Editor)':'Contacts (JSON Editor)',
   // Ban / appeal / call
   'កំពុងរង់ចាំការត្រួតពិនិត្យ':'Waiting for review','ត្រឡប់ក្រោយ':'Back','ផ្ញើសំណើ':'Submit request','គណនីត្រូវបានបិទ! (Device Blocked)':'Account blocked! (Device Blocked)','វីដេអូខល (Video Call)':'Video Call','ហៅសំឡេង (Voice Call)':'Voice Call','កំពុងហៅ (Calling)...':'Calling...',
 };
@@ -1030,19 +1211,37 @@ const I18N_PART = {
 
 const _i18nOrig = new WeakMap();
 const _i18nIsEn = () => localStorage.getItem('tp_app_lang') === 'en';
-const _i18nPartList = Object.entries(I18N_PART).sort((a, b) => b[0].length - a[0].length);
+const _i18nExact = Object.assign({}, I18N, I18N_PART, I18N_EXTRA, I18N_EXACT_ONLY);
+const _i18nPartMap = Object.assign({}, I18N, I18N_PART, I18N_EXTRA);
+const _i18nPartList = Object.entries(_i18nPartMap)
+  .filter(([k]) => k && k.trim().length >= 2)
+  .sort((a, b) => b[0].length - a[0].length);
+const _khCharRe = /[\u1780-\u17FF]/;
 const _i18nTr = (s) => {
+  if (!s || !_khCharRe.test(s)) return s;
   const t = s.trim();
   if (!t) return s;
-  if (I18N[t]) return s.replace(t, I18N[t]);
+  if (_i18nExact[t] !== undefined) return s.replace(t, _i18nExact[t]);
   let out = s;
-  for (const [k, v] of _i18nPartList) if (out.includes(k)) out = out.split(k).join(v);
+  for (const [k, v] of _i18nPartList) {
+    if (out.includes(k)) {
+      out = out.split(k).join(v);
+      if (!_khCharRe.test(out)) break;
+    }
+  }
+  out = convertKhmerDigits(out);
   return out;
+};
+const _isSkippedNode = (el) => {
+  if (!el) return false;
+  const tag = el.nodeName;
+  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'CODE' || tag === 'PRE') return true;
+  if (el.closest && el.closest('[data-no-i18n]')) return true;
+  return false;
 };
 const _i18nNode = (n) => {
   if (!n || n.nodeType !== 3) return;
-  const p = n.parentNode && n.parentNode.nodeName;
-  if (p === 'SCRIPT' || p === 'STYLE') return;
+  if (_isSkippedNode(n.parentElement || n.parentNode)) return;
   const rec = _i18nOrig.get(n);
   if (rec && n.nodeValue === rec.shown) {
     if (!_i18nIsEn()) { n.nodeValue = rec.orig; _i18nOrig.delete(n); }
@@ -1050,19 +1249,22 @@ const _i18nNode = (n) => {
   }
   if (!_i18nIsEn()) return;
   const src = n.nodeValue;
+  if (!src || !_khCharRe.test(src)) return;
   const out = _i18nTr(src);
   if (out !== src) { _i18nOrig.set(n, { orig: src, shown: out }); n.nodeValue = out; }
   else if (rec) _i18nOrig.delete(n);
 };
 const _i18nAttrs = (el) => {
   if (!el || !el.getAttribute) return;
-  ['placeholder', 'title'].forEach(a => {
+  if (el.closest && el.closest('[data-no-i18n]')) return;
+  ['placeholder', 'title', 'aria-label'].forEach(a => {
     const v = el.getAttribute(a);
     if (v == null) return;
     const key = '__i18n_' + a;
     const rec = el[key];
     if (rec && v === rec.shown) { if (!_i18nIsEn()) { el.setAttribute(a, rec.orig); el[key] = null; } return; }
     if (!_i18nIsEn()) return;
+    if (!_khCharRe.test(v)) return;
     const out = _i18nTr(v);
     if (out !== v) { el[key] = { orig: v, shown: out }; el.setAttribute(a, out); }
   });
@@ -1075,24 +1277,32 @@ const _i18nWalk = (root) => {
   let n;
   while ((n = w.nextNode())) _i18nNode(n);
   _i18nAttrs(root);
-  root.querySelectorAll('[placeholder],[title]').forEach(_i18nAttrs);
+  if (root.querySelectorAll) {
+    root.querySelectorAll('[placeholder],[title],[aria-label]').forEach(_i18nAttrs);
+  }
 };
 let _i18nObs = null;
 const applyAppLanguage = (l) => {
   localStorage.setItem('tp_app_lang', l);
   document.documentElement.lang = l === 'en' ? 'en' : 'km';
+  document.title = l === 'en' ? BASE_APP_TITLE_EN : BASE_APP_TITLE;
+  try { window.dispatchEvent(new CustomEvent('tp_lang_change', { detail: l })); } catch {}
   _i18nWalk(document.body);
+  requestAnimationFrame(() => _i18nWalk(document.body));
+  setTimeout(() => _i18nWalk(document.body), 120);
 };
 const startAutoTranslate = () => {
   if (_i18nObs) return;
+  document.documentElement.lang = _i18nIsEn() ? 'en' : 'km';
   _i18nObs = new MutationObserver(muts => {
+    if (!_i18nIsEn()) return;
     for (const m of muts) {
       if (m.type === 'characterData') _i18nNode(m.target);
       else if (m.type === 'attributes') _i18nAttrs(m.target);
       else m.addedNodes.forEach(_i18nWalk);
     }
   });
-  _i18nObs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['placeholder', 'title'] });
+  _i18nObs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['placeholder', 'title', 'aria-label'] });
   _i18nWalk(document.body);
 };
 export default function App() {
@@ -1156,68 +1366,72 @@ export default function App() {
   // Instant profile loading from local cache
   const [profile, setProfile] = useState(() => {
       const u = getInitialUser();
+      const cachedProfile = loadFastCacheSync(`profile_${u.uid}`, null);
       const savedName = localStorage.getItem(`tp_username_${u.uid}`);
+      if (cachedProfile && typeof cachedProfile === 'object') {
+         return {
+            avatar: 'https://cdn-icons-png.flaticon.com/512/149/149071.png',
+            isBanned: false,
+            warnings: 0,
+            ...cachedProfile,
+            username: savedName || cachedProfile.username || '',
+            role: localStorage.getItem('tp_admin_session') === 'true' ? 'admin' : (cachedProfile.role || 'user'),
+         };
+      }
       return { 
          username: savedName || '', 
          avatar: 'https://cdn-icons-png.flaticon.com/512/149/149071.png', 
          isBanned: false, 
          warnings: 0, 
-         role: sessionStorage.getItem('tp_admin_session') === 'true' ? 'admin' : 'user'
+         role: localStorage.getItem('tp_admin_session') === 'true' ? 'admin' : 'user'
       };
   });
   
   // ទិន្នន័យពិតប្រាកដបម្រុងទុក ដើម្បីឲ្យលោតមកភ្លាមៗ ០ វិនាទី (Instant Load 0s)
   const PRELOAD_REAL_DATA = [];
 
-  // បង្កើនល្បឿនអតិបរមាដោយប្រើ Local Storage Caching សម្រាប់ការទាញយកទិន្នន័យទាំងអស់ (Offline First)
+  // Two-tier Offline-First Cache (0ms localStorage lite + ~10ms IndexedDB full hydration)
   const [locations, setLocations] = useState(() => {
-     try { 
-         const c = localStorage.getItem('tp_cache_locations'); 
-         if (c) {
-             const parsed = JSON.parse(c);
-             if (parsed && parsed.length > 0) return parsed;
-         }
-     } catch(e) {}
-     return [];
+     const c = loadFastCacheSync('locations', [], 'tp_cache_locations');
+     return Array.isArray(c) ? c : [];
   });  
   const [usersList, setUsersList] = useState(() => {
-     try { 
-         const c = localStorage.getItem('tp_cache_users'); 
-         if (c) {
-             const parsed = JSON.parse(c);
-             if (parsed && parsed.length > 0) return parsed;
-         }
-     } catch(e) {}
-     return [];
+     const c = loadFastCacheSync('users', [], 'tp_cache_users');
+     return Array.isArray(c) ? c : [];
   });  
   const [chats, setChats] = useState(() => {
-     try { 
-         const c = localStorage.getItem('tp_cache_chats'); 
-         if (c) {
-             const parsed = JSON.parse(c);
-             if (parsed && parsed.length > 0) return parsed;
-         }
-     } catch(e) {}
-     return [];
+     const c = loadFastCacheSync('chats', [], 'tp_cache_chats');
+     return Array.isArray(c) ? c : [];
   });          
   const [chatTargets, setChatTargets] = useState(() => {
-     try { 
-         const c = localStorage.getItem('tp_cache_chatTargets'); 
-         if (c) {
-             const parsed = JSON.parse(c);
-             if (parsed && parsed.length > 0) return parsed;
-         }
-     } catch(e) {}
-     return [];
+     const c = loadFastCacheSync('chatTargets', [], 'tp_cache_chatTargets');
+     return Array.isArray(c) ? c : [];
   });
   const [myContacts, setMyContacts] = useState([]); 
   const [friendRequests, setFriendRequests] = useState([]);
-  const [cyberLogs, setCyberLogs] = useState([]);
+  const [cyberLogs, setCyberLogs] = useState(() => {
+     const c = loadFastCacheSync('cyberLogs', []);
+     return Array.isArray(c) ? c : [];
+  });
   const [activityLogs, setActivityLogs] = useState([]);
-  const [notifications, setNotifications] = useState([]);
-  const [favorites, setFavorites] = useState({});
+  const [notifications, setNotifications] = useState(() => {
+     const c = loadFastCacheSync('notifications', []);
+     return Array.isArray(c) ? c : [];
+  });
+  const [dismissedNotifIds, setDismissedNotifIds] = useState(() => {
+     try {
+       const raw = localStorage.getItem('tp_dismissed_notifs');
+       const arr = raw ? JSON.parse(raw) : [];
+       return Array.isArray(arr) ? arr : [];
+     } catch { return []; }
+  });
+  const [favorites, setFavorites] = useState(() => {
+     const c = loadFastCacheSync('favorites', {});
+     return (c && typeof c === 'object' && !Array.isArray(c)) ? c : {};
+  });
   const [dbRegions, setDbRegions] = useState(() => {
-     try { const c = localStorage.getItem('tp_cache_regions'); return c ? JSON.parse(c) : DEFAULT_REGIONS; } catch(e) { return DEFAULT_REGIONS; }
+     const c = loadFastCacheSync('regions', DEFAULT_REGIONS, 'tp_cache_regions');
+     return (c && typeof c === 'object') ? c : DEFAULT_REGIONS;
   });
   const [appeals, setAppeals] = useState([]);
   const [cosmicTheme, setCosmicTheme] = useState(() => localStorage.getItem('tp_cosmic') === 'true');
@@ -1225,10 +1439,17 @@ export default function App() {
 
   const [boostModeEnabled, setBoostModeEnabled] = useState(() => localStorage.getItem('tp_boost_enabled') === 'true');
   const [boostFeatureRemoved, setBoostFeatureRemoved] = useState(() => localStorage.getItem('tp_boost_removed') === 'true');
-  const [appStats, setAppStats] = useState({ visitorCount: 0, fakeUsers: 0 });
+  const [appStats, setAppStats] = useState(() => {
+     const c = loadFastCacheSync('stats', { visitorCount: 0, fakeUsers: 0 });
+     return (c && typeof c === 'object') ? c : { visitorCount: 0, fakeUsers: 0 };
+  });
 
   const [selectedLocation, setSelectedLocation] = useState(null);
-  const [isFetchingData, setIsFetchingData] = useState(true);
+  const [isFetchingData, setIsFetchingData] = useState(() => {
+     const c = loadFastCacheSync('locations', [], 'tp_cache_locations');
+     return !(Array.isArray(c) && c.length > 0);
+  });
+  const liveLoadedRef = useRef({ locations: false, users: false, chats: false, chatTargets: false, notifications: false });
   
   const handleOpenLocation = async (loc) => {
     setSelectedLocation(loc);
@@ -1252,8 +1473,12 @@ export default function App() {
   };
 
   const [toast, setToast] = useState(null);
-  const [gpsStatus, setGpsStatus] = useState('red'); 
-  const [gpsCoords, setGpsCoords] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState(() => (readCachedGps() ? 'green' : 'red')); 
+  const [gpsCoords, setGpsCoords] = useState(() => readCachedGps());
+  const gpsCoordsRef = useRef(gpsCoords);
+  useEffect(() => { gpsCoordsRef.current = gpsCoords; }, [gpsCoords]);
+  const gpsWatchIdRef = useRef(null);
+  const lastSavedGpsRef = useRef({ lat: 0, lng: 0, time: 0 });
   
   const previousChatCount = useRef(0);
   const [activeChatUser, setActiveChatUser] = useState(null);
@@ -1345,15 +1570,71 @@ useEffect(() => {
 
     const updateViewportHeight = () => {
       setFullViewportHeight(computeFullViewportHeight());
+      const isIOS = /iPad|iPhone|iPod/.test(window.navigator.userAgent || '') || (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
+      const isStandalone = window.navigator.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches || window.matchMedia?.('(display-mode: fullscreen)').matches;
+      document.documentElement.classList.toggle('is-ios-mobile', isIOS && window.innerWidth < 768);
+      document.documentElement.classList.toggle('is-ios-standalone', isIOS && isStandalone);
     };
     updateViewportHeight();
     window.addEventListener('resize', updateViewportHeight);
     window.addEventListener('orientationchange', updateViewportHeight);
+
+    const onLangChange = (e) => {
+      const next = (e && e.detail) || localStorage.getItem('tp_app_lang') || 'kh';
+      setLanguage(next);
+    };
+    window.addEventListener('tp_lang_change', onLangChange);
+
+    // Hydrate full cached payloads (including base64 images) from IndexedDB in ~10ms before Firebase finishes
+    let cancelled = false;
+    (async () => {
+      const [idbLocs, idbUsers, idbChats, idbTargets, idbNotifs] = await Promise.all([
+        loadFastCacheIDB('locations'),
+        loadFastCacheIDB('users'),
+        loadFastCacheIDB('chats'),
+        loadFastCacheIDB('chatTargets'),
+        loadFastCacheIDB('notifications'),
+      ]);
+      if (cancelled) return;
+      if (!liveLoadedRef.current.locations && Array.isArray(idbLocs) && idbLocs.length > 0) {
+        setLocations(idbLocs);
+        setIsFetchingData(false);
+      }
+      if (!liveLoadedRef.current.users && Array.isArray(idbUsers) && idbUsers.length > 0) {
+        setUsersList(idbUsers);
+      }
+      if (!liveLoadedRef.current.chats && Array.isArray(idbChats) && idbChats.length > 0) {
+        setChats(idbChats);
+      }
+      if (!liveLoadedRef.current.chatTargets && Array.isArray(idbTargets) && idbTargets.length > 0) {
+        setChatTargets(idbTargets);
+      }
+      if (!liveLoadedRef.current.notifications && Array.isArray(idbNotifs) && idbNotifs.length > 0) {
+        setNotifications(idbNotifs);
+      }
+    })();
+
+    // Prevent endless skeleton spinner if offline or on dead connection
+    const fetchSafetyTimer = setTimeout(() => {
+      setIsFetchingData(false);
+    }, navigator.onLine ? 6000 : 1200);
+
     return () => {
+      cancelled = true;
+      clearTimeout(fetchSafetyTimer);
       window.removeEventListener('resize', updateViewportHeight);
       window.removeEventListener('orientationchange', updateViewportHeight);
+      window.removeEventListener('tp_lang_change', onLangChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (_i18nIsEn()) {
+      _i18nWalk(document.body);
+      const t = setTimeout(() => _i18nWalk(document.body), 100);
+      return () => clearTimeout(t);
+    }
+  }, [currentPage, currentView, language, notificationsOpen]);
 
   useEffect(() => {
     const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
@@ -1473,27 +1754,169 @@ useEffect(() => {
     }
     const offlineFallback = setTimeout(() => {
       setAuthReady(true);
-    }, 4000);
+      if (!navigator.onLine) setIsFetchingData(false);
+    }, navigator.onLine ? 2500 : 500);
     return () => {
       clearTimeout(offlineFallback);
       unsubscribe();
     };
   }, []);
 
+  // Unified high-accuracy GPS saver & continuous watcher (shared by background tracker and explicit GPS buttons)
+  const persistUserLocation = (coords, forceWrite = false) => {
+    if (!coords || !Number.isFinite(Number(coords.lat)) || !Number.isFinite(Number(coords.lng))) return;
+    const loc = {
+      lat: Number(coords.lat),
+      lng: Number(coords.lng),
+      accuracy: Number.isFinite(Number(coords.accuracy)) ? Math.round(Number(coords.accuracy)) : null,
+      heading: Number.isFinite(Number(coords.heading)) ? Math.round(Number(coords.heading)) : null,
+      speed: Number.isFinite(Number(coords.speed)) ? Number(coords.speed.toFixed(2)) : null,
+      updatedAt: Date.now(),
+    };
+    saveCachedGps(loc);
+    setGpsCoords(loc);
+    setGpsStatus('green');
+
+    if (db && user?.uid && !isAdmin && localStorage.getItem('tp_admin_session') !== 'true') {
+      const prev = lastSavedGpsRef.current;
+      const distKm = (prev.time > 0) ? calculateDistance(prev.lat, prev.lng, loc.lat, loc.lng) : 999;
+      const elapsedMs = Date.now() - prev.time;
+      // Write whenever user moves >= 15 meters OR >= 30 seconds passed (or forced)
+      if (forceWrite || prev.time === 0 || distKm >= 0.015 || elapsedMs >= 30000) {
+        lastSavedGpsRef.current = { lat: loc.lat, lng: loc.lng, time: Date.now() };
+        const profileRef = doc(db, 'artifacts', appId, 'public', 'data', 'user_data', user.uid);
+        setDoc(profileRef, { lastLocation: loc, lastActive: Date.now() }, { merge: true }).catch(() => {});
+      }
+    }
+  };
+
+  const startLiveGpsWatch = () => {
+    if (!navigator.geolocation || gpsWatchIdRef.current !== null) return;
+    try {
+      gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+        (pos) => {
+          persistUserLocation({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            heading: pos.coords.heading,
+            speed: pos.coords.speed,
+          });
+        },
+        (err) => {
+          if (err && err.code === 1) {
+            try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
+            if (gpsWatchIdRef.current !== null) {
+              navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+              gpsWatchIdRef.current = null;
+            }
+          }
+        },
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 }
+      );
+    } catch {}
+  };
+
+  // Permission-aware automatic GPS tracking (runs once per session if never asked; silently watches if already granted; never re-prompts!)
+  useEffect(() => {
+    if (!user || !db || !authReady) return;
+    let cancelled = false;
+
+    const initTracking = async () => {
+      if (!navigator.geolocation) return;
+      const perm = await queryGpsPermission();
+      const savedPerm = localStorage.getItem(GPS_PERM_KEY);
+      const cached = readCachedGps();
+
+      if (cancelled) return;
+
+      if (perm === 'granted') {
+        try { localStorage.setItem(GPS_PERM_KEY, 'granted'); } catch {}
+        // Silent instant high-accuracy fix + live movement watcher (zero popup)
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (cancelled) return;
+            persistUserLocation({
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            }, true);
+            startLiveGpsWatch();
+          },
+          () => {
+            if (cancelled) return;
+            // Fallback to balanced accuracy if high-accuracy timed out indoors
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                if (cancelled) return;
+                persistUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }, true);
+              },
+              () => {},
+              { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
+            );
+            startLiveGpsWatch();
+          },
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
+        );
+        return;
+      }
+
+      if (perm === 'denied' || savedPerm === 'denied') {
+        return;
+      }
+
+      // If user previously allowed on this device (e.g. iOS Safari resets prompt between sessions or user chose "Allow Once"),
+      // reuse cached coords instead of nagging with another popup automatically.
+      if (savedPerm === 'granted') {
+        if (cached) persistUserLocation(cached, false);
+        return;
+      }
+
+      // First-time user: ask at most once per session (never spam on every view/re-render)
+      if (sessionStorage.getItem('tp_gps_prompted_session') === 'true') return;
+      sessionStorage.setItem('tp_gps_prompted_session', 'true');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (cancelled) return;
+          persistUserLocation({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          }, true);
+          startLiveGpsWatch();
+        },
+        (err) => {
+          if (err && err.code === 1) {
+            try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
+          }
+        },
+        { enableHighAccuracy: true, timeout: 18000, maximumAge: 15000 }
+      );
+    };
+
+    initTracking();
+    return () => {
+      cancelled = true;
+      if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+    };
+  }, [user?.uid, authReady]);
+
+  // Priority-0 Firestore subscriptions (core data needed immediately on open)
   useEffect(() => {
     if (!user || !db || !authReady) return;
 
-    // ប្រព័ន្ធ Anti-Flicker ការពារមិនឲ្យ Firebase លុបទិន្នន័យ Local Storage ពេលកំពុងទាញយកទិន្នន័យថ្មី
-    let firstTick = { locs: true, users: true, chats: true, targets: true };
-
+    let firstTick = { locs: true };
     const profileRef = doc(db, 'artifacts', appId, 'public', 'data', 'user_data', user.uid);
     
     // Presence update routine
     const updatePresenceIfReal = () => {
+       if (!navigator.onLine) return;
        const isG = localStorage.getItem('tp_is_guest') === 'true';
        const uName = localStorage.getItem(`tp_username_${user.uid}`);
        if (!isG && uName && uName !== 'ភ្ញៀវ') {
-          // កែប្រែ៖ បញ្ចូលឈ្មោះទៅជាមួយជានិច្ច ដើម្បីការពារកុំឱ្យ Database បាត់ឈ្មោះពេល Update
           setDoc(profileRef, { lastActive: Date.now(), status: 'online', username: uName }, { merge: true }).catch(()=>{});
        }
        if (localStorage.getItem('tp_admin_session') === 'true') {
@@ -1504,29 +1927,29 @@ useEffect(() => {
     updatePresenceIfReal();
     const presenceInterval = setInterval(updatePresenceIfReal, 30000); 
 
-    const trackDeviceLocation = () => {
-       if (navigator.geolocation) {
-           navigator.geolocation.getCurrentPosition(
-               (pos) => {
-                   const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                   setDoc(profileRef, { lastLocation: loc }, { merge: true }).catch(()=>{});
-               },
-               (err) => { console.warn("Location tracking disabled or denied by device"); },
-               { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 }
-           );
-       }
-    };
-    // ទាញយកទីតាំងពេលចូលប្រើ និងអាប់ដេតរៀងរាល់ ៥នាទីម្តង
-    trackDeviceLocation();
-    const locInterval = setInterval(trackDeviceLocation, 5 * 60 * 1000); 
+    // Subscribe to location items FIRST for fastest Home/Info render
+    const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_admin_data'), snap => {
+      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      if (data.length === 0 && snap.metadata?.fromCache) return;
+
+      if (firstTick.locs) {
+          firstTick.locs = false;
+          if (data.length === 0) {
+              const c = loadFastCacheSync('locations', [], 'tp_cache_locations');
+              if (Array.isArray(c) && c.length > 0) return;
+          }
+      }
+
+      liveLoadedRef.current.locations = true;
+      setLocations(data);
+      setIsFetchingData(false);
+      saveFastCache('locations', data, stripHeavyLocations, 'tp_cache_locations', 250);
+    }, () => { setIsFetchingData(false); });
 
     // Subscribe to active user profile
     const unsubProfile = onSnapshot(profileRef, (snap) => {
       if (snap.exists()) {
         const udata = snap.data();
-        
-        // កែប្រែ៖ ប្រព័ន្ធការពារទិន្នន័យ (Self-Healing Backup)
-        // ប្រសិនបើក្នុង DB ស្រាប់តែបាត់ឈ្មោះ តែក្នុងទូរស័ព្ទនៅមាន ត្រូវយកពីទូរស័ព្ទមកសង្គ្រោះទិន្នន័យវិញភ្លាមៗ
         const savedName = localStorage.getItem(`tp_username_${user.uid}`);
         if (!udata.username && savedName && savedName !== 'ភ្ញៀវ') {
             udata.username = savedName;
@@ -1534,12 +1957,12 @@ useEffect(() => {
         }
 
         setProfile(udata);
+        saveFastCache(`profile_${user.uid}`, udata, null, null, 400);
         
         if (localStorage.getItem('tp_admin_session') !== 'true') {
           setIsAdmin(false);
         }
         
-        // Handle Device Wiping / Forced Logout triggered by Admin
         if (udata.forceLogout === true) {
            updateDoc(profileRef, { forceLogout: false }).catch(()=>{});
            localStorage.clear();
@@ -1557,7 +1980,6 @@ useEffect(() => {
         const savedName = localStorage.getItem(`tp_username_${user.uid}`) || '';
         const isG = localStorage.getItem('tp_is_guest') === 'true';
         if (savedName && savedName !== 'ភ្ញៀវ' && !isG) {
-          // Optimistic local state update to prevent UI flickering on mobile
           setProfile(prev => ({
              ...prev,
              username: savedName,
@@ -1574,75 +1996,135 @@ useEffect(() => {
             isBanned: false,
             warnings: 0,
             role: 'user'
-          }, { merge: true });
+          }, { merge: true }).catch(()=>{});
         }
       }
     }, () => {});
 
-    // Listen to registered profiles
-    const unsubAllUsers = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_data'), snap => {
-       const data = snap.docs.map(d => ({id: d.id, ...d.data()}));
-       
-       if (firstTick.users) {
-           firstTick.users = false;
-           // ការពារការលោតបាត់ទិន្នន័យមួយភ្លែត (Anti-Flicker Protection 100%)
-           if (data.length === 0) {
-               const c = localStorage.getItem('tp_cache_users');
-               if (c && JSON.parse(c).length > 0) return;
-           }
-       }
-
-       setUsersList(data);
-       // PERFORMANCE FIX: ប្រើ setTimeout ដើម្បីកុំឲ្យ JSON.stringify ធ្វើឲ្យ UI គាំង (Freeze) ពេល Load ដំបូង
-       setTimeout(() => {
-           try { localStorage.setItem('tp_cache_users', JSON.stringify(data)); } catch(e){}
-       }, 500);
+    // Subscribe to system notifications (scoped to this user + 'all' broadcasts for non-admins to save bandwidth!)
+    const notifCol = collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications');
+    const notifTarget = isAdmin
+      ? notifCol
+      : query(notifCol, where('targetId', 'in', [user.uid, 'all']));
+    const unsubNotif = onSnapshot(notifTarget, snap => {
+      const mt = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      mt.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      liveLoadedRef.current.notifications = true;
+      setNotifications(mt);
+      saveFastCache('notifications', mt.slice(0, 120), null, null, 350);
     }, () => {});
 
-    // Listen to location items
-const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_admin_data'), snap => {
-  const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-  
-  if (data.length === 0 && snap.metadata?.fromCache) {
-      return;
-  }
-
-  if (firstTick.locs) {
-      firstTick.locs = false;
-      // ការពារការលោតបាត់ទិន្នន័យមួយភ្លែត (Anti-Flicker Protection 100%)
-      if (data.length === 0) {
-          const c = localStorage.getItem('tp_cache_locations');
-          if (c && JSON.parse(c).length > 0) return;
-      }
-  }
-
-  setLocations(data);
-  setIsFetchingData(false); // SWR Background validation complete
-  // PERFORMANCE FIX: Defer heavy operations to background thread
-  setTimeout(() => {
-      try { localStorage.setItem('tp_cache_locations', JSON.stringify(data)); } catch(e){}
-  }, 600);
-}, () => { setIsFetchingData(false); });
+    // Subscribe to user local Pinned Bookmarks
+    const unsubFavs = onSnapshot(collection(db, 'artifacts', appId, 'users', user.uid, 'favorites'), snap => {
+      const favMap = {};
+      snap.docs.forEach(d => { favMap[d.id] = true; });
+      setFavorites(favMap);
+      saveFastCache('favorites', favMap, null, null, 400);
+    }, () => {});
     
-    // Listen to universal chat channels
+    // Fetch regions map
+    const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions');
+    const unsubConfig = onSnapshot(configRef, async (snap) => {
+        if (snap.exists() && snap.data()?.data) {
+           const d = snap.data().data;
+           setDbRegions(d);
+           saveFastCache('regions', d, null, 'tp_cache_regions', 500);
+        }
+        else if (!snap.exists() && !snap.metadata?.fromCache && navigator.onLine) {
+           try {
+              const serverSnap = await getDocFromServer(configRef).catch(() => null);
+              if (serverSnap && serverSnap.exists() && serverSnap.data()?.data) {
+                 const sd = serverSnap.data().data;
+                 setDbRegions(sd);
+                 saveFastCache('regions', sd, null, 'tp_cache_regions', 500);
+              } else if (serverSnap && !serverSnap.exists()) {
+                 await setDoc(configRef, { data: DEFAULT_REGIONS }, { merge: true });
+                 setDbRegions(DEFAULT_REGIONS);
+              }
+           } catch(e){}
+        }
+    }, () => {
+        const c = loadFastCacheSync('regions', null, 'tp_cache_regions');
+        if (c) setDbRegions(c);
+    });
+
+    // Load Dynamic Settings & Custom Theme/Logo configuration from Firestore
+    const themeRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'theme');
+    const unsubTheme = onSnapshot(themeRef, (snap) => {
+        if (snap.exists()) {
+           const sdata = snap.data();
+           const safeSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+           if (sdata.cosmicTheme !== undefined) { setCosmicTheme(sdata.cosmicTheme); safeSet('tp_cosmic', sdata.cosmicTheme); }
+           if (sdata.chatFeatureEnabled !== undefined) { setChatFeatureEnabled(sdata.chatFeatureEnabled); safeSet('tp_chat_enabled', sdata.chatFeatureEnabled); }
+           if (sdata.boostModeEnabled !== undefined) { setBoostModeEnabled(sdata.boostModeEnabled); safeSet('tp_boost_enabled', sdata.boostModeEnabled); }
+           if (sdata.boostFeatureRemoved !== undefined) { setBoostFeatureRemoved(sdata.boostFeatureRemoved); safeSet('tp_boost_removed', sdata.boostFeatureRemoved); }
+           if (sdata.customBg !== undefined) { setCustomBg(sdata.customBg || '#f8fafc'); safeSet('tp_cache_customBg', sdata.customBg || '#f8fafc'); }
+           if (sdata.appLogo !== undefined) { setAppLogo(sdata.appLogo || ''); safeSet('tp_cache_appLogo', sdata.appLogo || ''); }
+           if (sdata.gatewayBg !== undefined) { setGatewayBg(sdata.gatewayBg || ''); safeSet('tp_cache_gatewayBg', sdata.gatewayBg || ''); }
+           if (sdata.homeBannerIcon !== undefined) { setHomeBannerIcon(sdata.homeBannerIcon || ''); safeSet('tp_cache_homeBannerIcon', sdata.homeBannerIcon || ''); }
+        }
+    }, () => {});
+
+    // Listen to visitor stats
+    const unsubStats = onSnapshot(doc(db, 'artifacts', appId, 'public', 'stats'), (snap) => {
+        if (snap.exists()) {
+          const st = snap.data();
+          setAppStats(st);
+          saveFastCache('stats', st, null, null, 500);
+        }
+    }, () => {});
+
+    return () => { 
+        clearInterval(presenceInterval); 
+        unsubProfile(); unsubLocations(); unsubNotif(); unsubFavs(); unsubConfig(); unsubTheme(); unsubStats();
+    };
+  }, [user, authReady, fbAuthUid, isAdmin]);
+
+  // Priority-1 heavy collections (deferred briefly on Home/Info so core locations load at full speed even on weak signal)
+  const needsSecondaryNow = isAdmin || ['reports', 'chat', 'admin', 'account'].includes(currentView);
+  const [secondaryEnabled, setSecondaryEnabled] = useState(needsSecondaryNow);
+  useEffect(() => {
+    if (needsSecondaryNow && !secondaryEnabled) {
+      setSecondaryEnabled(true);
+      return;
+    }
+    if (secondaryEnabled) return;
+    const delay = isSlowConnection() ? 2200 : 800;
+    const t = setTimeout(() => setSecondaryEnabled(true), delay);
+    return () => clearTimeout(t);
+  }, [needsSecondaryNow, secondaryEnabled]);
+
+  useEffect(() => {
+    if (!user || !db || !authReady || !secondaryEnabled) return;
+    let firstTick = { users: true, chats: true, targets: true };
+
+    const unsubAllUsers = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_data'), snap => {
+       const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+       if (firstTick.users) {
+           firstTick.users = false;
+           if (data.length === 0) {
+               const c = loadFastCacheSync('users', [], 'tp_cache_users');
+               if (Array.isArray(c) && c.length > 0) return;
+           }
+       }
+       liveLoadedRef.current.users = true;
+       setUsersList(data);
+       saveFastCache('users', data, stripHeavyUsers, 'tp_cache_users', 500);
+    }, () => {});
+
     const unsubChats = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), snap => {
-      const msgs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      msgs.sort((a, b) => a.timestamp - b.timestamp); 
-      
+      const msgs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      msgs.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)); 
       if (firstTick.chats) {
          firstTick.chats = false;
-         // ការពារការលោតបាត់ទិន្នន័យមួយភ្លែត (Anti-Flicker Protection 100%)
          if (msgs.length === 0) {
-             const c = localStorage.getItem('tp_cache_chats');
-             if (c && JSON.parse(c).length > 0) return;
+             const c = loadFastCacheSync('chats', [], 'tp_cache_chats');
+             if (Array.isArray(c) && c.length > 0) return;
          }
       }
-
+      liveLoadedRef.current.chats = true;
       setChats(msgs);
-      // PERFORMANCE FIX: Defer background cache saving
-      setTimeout(() => {
-          try { localStorage.setItem('tp_cache_chats', JSON.stringify(msgs)); } catch(e){}
-      }, 700);
+      saveFastCache('chats', msgs, stripHeavyChats, 'tp_cache_chats', 700);
       
       const amIAdmin = localStorage.getItem('tp_admin_session') === 'true';
       const myCheckId = amIAdmin ? 'admin_ramit_fixed_uid' : user.uid;
@@ -1650,8 +2132,6 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
 
       if (previousChatCount.current > 0 && msgs.length > previousChatCount.current) {
          const lastMsg = msgs[msgs.length - 1];
-         // Messenger-like behavior: Play ping on incoming unread messages targeting the current user
-         // Check if target is 'all' (Broadcast) or specifically the user. And not sent by me.
          if (lastMsg.userId !== myCheckId && (lastMsg.target === myCheckId || lastMsg.target === user.uid || lastMsg.target === 'all')) {
              if (!isMuted) {
                  playPingSound();
@@ -1661,142 +2141,55 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
       previousChatCount.current = msgs.length;
     }, () => {});
 
-    // Subscribe to security logs
-    const unsubLogs = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'cyber_logs'), snap => {
-      const lg = snap.docs.map(d => ({id: d.id, ...d.data()}));
-      lg.sort((a,b) => b.timestamp - a.timestamp);
-      setCyberLogs(lg);
-    }, () => {});
-
-    // Subscribe to user activity logs (Point 4)
-    const unsubActivity = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_activity_logs'), snap => {
-      const acts = snap.docs.map(d => ({id: d.id, ...d.data()}));
-      acts.sort((a,b) => (b.timestamp || 0) - (a.timestamp || 0));
-      setActivityLogs(acts);
-    }, () => {});
-
-    // Subscribe to block appeal list
-    const unsubAppeals = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'appeals'), snap => {
-      setAppeals(snap.docs.map(d => ({id: d.id, ...d.data()})));
-    }, () => {});
-    
-    // Subscribe to system notifications
-    const unsubNotif = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications'), snap => {
-      const mt = snap.docs.map(d => ({id: d.id, ...d.data()}));
-      mt.sort((a,b) => b.timestamp - a.timestamp);
-      setNotifications(mt);
-    }, () => {});
-
-    // Subscribe to user local Pinned Bookmarks
-    const unsubFavs = onSnapshot(collection(db, 'artifacts', appId, 'users', user.uid, 'favorites'), snap => {
-      const favMap = {};
-      snap.docs.forEach(doc => { favMap[doc.id] = true; });
-      setFavorites(favMap);
-    }, () => {});
-    
-    // Fetch regions map
-    const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'regions');
-    const unsubConfig = onSnapshot(configRef, async (snap) => {
-        if (snap.exists() && snap.data()?.data) {
-           const d = snap.data().data;
-           setDbRegions(d);
-           try { localStorage.setItem('tp_cache_regions', JSON.stringify(d)); } catch(e){}
-        }
-        else if (!snap.exists() && !snap.metadata?.fromCache) {
-           try {
-              const serverSnap = await getDocFromServer(configRef).catch(() => null);
-              if (serverSnap && serverSnap.exists() && serverSnap.data()?.data) {
-                 const sd = serverSnap.data().data;
-                 setDbRegions(sd);
-                 try { localStorage.setItem('tp_cache_regions', JSON.stringify(sd)); } catch(e){}
-              } else if (serverSnap && !serverSnap.exists()) {
-                 await setDoc(configRef, { data: DEFAULT_REGIONS }, { merge: true });
-                 setDbRegions(DEFAULT_REGIONS);
-              }
-           } catch(e){}
-        }
-    }, (error) => {
-        // FIXED: Do NOT reset to default if there is a permission error or offline issue
-        try { 
-           const c = localStorage.getItem('tp_cache_regions'); 
-           if(c) setDbRegions(JSON.parse(c)); 
-        } catch(e) {}
-    });
-
-    /* Load Dynamic Settings & Custom Theme/Logo configuration from Firestore */
-    const themeRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'theme');
-    const unsubTheme = onSnapshot(themeRef, (snap) => {
-        if (snap.exists()) {
-           const sdata = snap.data();
-           if (sdata.cosmicTheme !== undefined) {
-              setCosmicTheme(sdata.cosmicTheme);
-              localStorage.setItem('tp_cosmic', sdata.cosmicTheme);
-           }
-           if (sdata.chatFeatureEnabled !== undefined) {
-              setChatFeatureEnabled(sdata.chatFeatureEnabled);
-              localStorage.setItem('tp_chat_enabled', sdata.chatFeatureEnabled);
-           }
-           if (sdata.boostModeEnabled !== undefined) {
-              setBoostModeEnabled(sdata.boostModeEnabled);
-              localStorage.setItem('tp_boost_enabled', sdata.boostModeEnabled);
-           }
-           if (sdata.boostFeatureRemoved !== undefined) {
-              setBoostFeatureRemoved(sdata.boostFeatureRemoved);
-              localStorage.setItem('tp_boost_removed', sdata.boostFeatureRemoved);
-           }
-           if (sdata.customBg !== undefined) {
-              setCustomBg(sdata.customBg || '#f8fafc');
-              localStorage.setItem('tp_cache_customBg', sdata.customBg || '#f8fafc');
-           }
-           if (sdata.appLogo !== undefined) {
-              setAppLogo(sdata.appLogo || '');
-              localStorage.setItem('tp_cache_appLogo', sdata.appLogo || '');
-           }
-           if (sdata.gatewayBg !== undefined) {
-              setGatewayBg(sdata.gatewayBg || '');
-              localStorage.setItem('tp_cache_gatewayBg', sdata.gatewayBg || '');
-           }
-           if (sdata.homeBannerIcon !== undefined) {
-              setHomeBannerIcon(sdata.homeBannerIcon || '');
-              localStorage.setItem('tp_cache_homeBannerIcon', sdata.homeBannerIcon || '');
-           }
-        }
-    }, () => {});
-
-    // Listen to visitor stats
-    const unsubStats = onSnapshot(doc(db, 'artifacts', appId, 'public', 'stats'), (snap) => {
-        if (snap.exists()) setAppStats(snap.data());
-    }, () => {});
-
-    // Get Chat Contacts
     const unsubTargets = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'chat_targets'), snap => {
       if (!snap.empty) {
         const trg = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         trg.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-
         if (firstTick.targets) {
            firstTick.targets = false;
-           // ការពារការលោតបាត់ទិន្នន័យមួយភ្លែត (Anti-Flicker Protection 100%)
            if (trg.length === 0) {
-               const c = localStorage.getItem('tp_cache_chatTargets');
-               if (c && JSON.parse(c).length > 0) return;
+               const c = loadFastCacheSync('chatTargets', [], 'tp_cache_chatTargets');
+               if (Array.isArray(c) && c.length > 0) return;
            }
         }
-
+        liveLoadedRef.current.chatTargets = true;
         setChatTargets(trg);
-        setTimeout(() => {
-            try { localStorage.setItem('tp_cache_chatTargets', JSON.stringify(trg)); } catch(e){}
-        }, 900);
+        saveFastCache('chatTargets', trg, null, 'tp_cache_chatTargets', 900);
       }
     }, () => {});
 
-    return () => { 
-        clearInterval(presenceInterval); 
-        clearInterval(locInterval);
-        unsubProfile(); unsubAllUsers(); unsubLocations(); unsubChats(); 
-        unsubLogs(); unsubActivity(); unsubNotif(); unsubFavs(); unsubConfig(); unsubTheme(); unsubStats(); unsubTargets(); unsubAppeals();
-    };
-  }, [user, authReady, fbAuthUid]);
+    return () => { unsubAllUsers(); unsubChats(); unsubTargets(); };
+  }, [user, authReady, fbAuthUid, secondaryEnabled]);
+
+  // Admin-only listeners (and appeals for banned users) so regular users don't waste bandwidth downloading logs
+  useEffect(() => {
+    if (!user || !db || !authReady) return;
+    if (!isAdmin && !profile?.isBanned) return;
+
+    const unsubs = [];
+    if (isAdmin) {
+      unsubs.push(onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'cyber_logs'), snap => {
+        const lg = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        lg.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        setCyberLogs(lg);
+        saveFastCache('cyberLogs', lg.slice(0, 250), null, null, 500);
+      }, () => {}));
+
+      unsubs.push(onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_activity_logs'), snap => {
+        const acts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        acts.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        setActivityLogs(acts);
+      }, () => {}));
+    }
+
+    if (isAdmin || profile?.isBanned) {
+      unsubs.push(onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'appeals'), snap => {
+        setAppeals(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      }, () => {}));
+    }
+
+    return () => { unsubs.forEach(fn => { try { fn(); } catch {} }); };
+  }, [user, authReady, fbAuthUid, isAdmin, profile?.isBanned]);
 
   // Handle Contacts and Friend Requests Separately based on isAdmin Role
   useEffect(() => {
@@ -1814,39 +2207,83 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
     return () => { unsubMyContacts(); unsubFriendRequests(); };
   }, [user, isAdmin, db, appId, authReady]);
 
-  // Compute unread badge counts targeting user or admin
+  // Compute unread badge counts targeting user or admin (including broadcast targetId: 'all')
   const myNotifications = useMemo(() => {
     if (!user) return [];
+    const dismissedSet = new Set(dismissedNotifIds || []);
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
     return (notifications || []).filter(n => {
+        if (!n || dismissedSet.has(n.id)) return false;
         if (n.targetId === user.uid) return true;
+        if (!isAdmin && n.targetId === 'all' && (!n.timestamp || n.timestamp >= thirtyDaysAgo)) return true;
         if (isAdmin && n.targetId === 'admin_ramit_fixed_uid') return true;
         if (isAdmin && (chatTargets || []).some(t => t.id === n.targetId)) return true;
         return false;
     });
-  }, [notifications, user, isAdmin, chatTargets]);
+  }, [notifications, user, isAdmin, chatTargets, dismissedNotifIds]);
 
-  const knownNotifIdsRef = useRef(null);
+  const dismissNotification = async (n) => {
+    if (!n || !n.id) return;
+    const next = [...new Set([...(dismissedNotifIds || []), n.id])].slice(-250);
+    setDismissedNotifIds(next);
+    try { localStorage.setItem('tp_dismissed_notifs', JSON.stringify(next)); } catch {}
+    // Only delete personal notification docs from Firestore; keep shared 'all' broadcasts intact for other users
+    if (db && (n.targetId !== 'all' || isAdmin)) {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_notifications', n.id)).catch(() => {});
+    }
+  };
+
+  const knownNotifIdsRef = useRef((() => {
+    try {
+      const raw = localStorage.getItem('tp_seen_notif_ids');
+      const arr = raw ? JSON.parse(raw) : null;
+      return Array.isArray(arr) ? new Set(arr) : null;
+    } catch { return null; }
+  })());
   const knownActivityIdsRef = useRef(null);
 
-  // Play notification sound + toast + vibrate when a new message/notification arrives (when NOT muted)
+  // Play notification sound + vibrate + native notification + toast when a new message arrives (when NOT muted)
   useEffect(() => {
     if (!myNotifications) return;
     if (knownNotifIdsRef.current === null) {
-      knownNotifIdsRef.current = new Set(myNotifications.map(n => n.id));
+      const initialSet = new Set(myNotifications.map(n => n.id));
+      knownNotifIdsRef.current = initialSet;
+      if (liveLoadedRef.current.notifications) {
+        try { localStorage.setItem('tp_seen_notif_ids', JSON.stringify([...initialSet].slice(-250))); } catch {}
+      }
       return;
     }
     const newlyArrived = myNotifications.filter(n => !knownNotifIdsRef.current.has(n.id));
     if (newlyArrived.length > 0) {
       newlyArrived.forEach(n => knownNotifIdsRef.current.add(n.id));
-      const latest = newlyArrived[0];
+      try { localStorage.setItem('tp_seen_notif_ids', JSON.stringify([...knownNotifIdsRef.current].slice(-250))); } catch {}
+      // Only trigger sound for messages received recently (within 24h)
+      const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+      const fresh = newlyArrived.filter(n => !n.timestamp || n.timestamp >= dayAgo);
+      const latest = fresh[0];
+      if (!latest) return;
       const muted = isSoundMuted || localStorage.getItem('tp_sound_muted') === 'true';
       if (!muted) {
         playPingSound();
-        try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {}
+        try { if (navigator.vibrate) navigator.vibrate([220, 100, 220]); } catch (e) {}
+        // Trigger system notification when permission is granted (works on iOS 16.4+ PWA & Android/Desktop)
+        try {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            const notifTitle = safeStr(latest.title) || '📢 សារថ្មី';
+            const notifBody = safeStr(latest.msg);
+            const opts = { body: notifBody, icon: '/pwa-192x192.png', badge: '/pwa-192x192.png', tag: latest.id, silent: false };
+            if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+              navigator.serviceWorker.ready.then(reg => {
+                if (reg && typeof reg.showNotification === 'function') reg.showNotification(notifTitle, opts).catch(() => {});
+                else new Notification(notifTitle, opts);
+              }).catch(() => {});
+            } else {
+              new Notification(notifTitle, opts);
+            }
+          }
+        } catch {}
       }
-      if (latest) {
-        showToast(`📩 ${safeStr(latest.title)}: ${safeStr(latest.msg)}`, 'info', 4500);
-      }
+      showToast(`📩 ${safeStr(latest.title)}: ${safeStr(latest.msg)}`, 'info', 4500);
     }
   }, [myNotifications, isSoundMuted]);
 
@@ -1871,16 +2308,25 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
     }
   }, [activityLogs, isAdmin, isSoundMuted]);
 
-  // Update Messenger-style red badge on Web App icon (PWA Badge + Favicon + Title)
+  // Update Messenger-style red badge on Home Screen icon (PWA App Badge + SW Badge + Favicon + Title)
   useEffect(() => {
     try {
       const count = myNotifications.length;
-      if ('setAppBadge' in navigator) {
-        count > 0 ? navigator.setAppBadge(count) : navigator.clearAppBadge();
+      if ('setAppBadge' in navigator && typeof navigator.setAppBadge === 'function') {
+        const p = count > 0 ? navigator.setAppBadge(count) : navigator.clearAppBadge();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+      if (navigator.serviceWorker) {
+        if (navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'SET_BADGE', count });
+        }
+        navigator.serviceWorker.ready?.then(reg => {
+          reg?.active?.postMessage({ type: 'SET_BADGE', count });
+        }).catch(() => {});
       }
       updateWebAppIconBadge(count, appLogo);
     } catch (e) {}
-  }, [myNotifications, appLogo]);
+  }, [myNotifications, appLogo, language]);
   const myChatId = isAdmin ? 'admin_ramit_fixed_uid' : (user?.uid || 'guest_uid');
   const myChatName = isAdmin ? 'ADMIN-PAGE' : profile?.username;
   const myChatAvatar = isAdmin ? (usersList.find(u => u.id === 'admin_ramit_fixed_uid')?.avatar || profile?.avatar || 'https://cdn-icons-png.flaticon.com/512/149/149071.png') : profile?.avatar;
@@ -2032,13 +2478,13 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
           if (navigator.geolocation) {
                navigator.geolocation.getCurrentPosition(
                    (pos) => {
-                       const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                       setGpsCoords(coords);
-                       setGpsStatus('green');
+                       const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+                       persistUserLocation(coords, true);
+                       startLiveGpsWatch();
                        executeSend(coords);
                    },
                    () => showToast('សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Location (GPS) ជាមុនសិន', 'error'),
-                   { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+                   { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
                );
            } else {
                showToast('ឧបករណ៍របស់អ្នកមិនគាំទ្រ GPS ទេ', 'error');
@@ -2248,15 +2694,18 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
      if (navigator.geolocation) {
          navigator.geolocation.getCurrentPosition(
              (pos) => {
-                 setGpsCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-                 setGpsStatus('green');
+                 persistUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }, true);
+                 startLiveGpsWatch();
                  showToast('ចាប់ទីតាំងបានជោគជ័យ', 'success');
              },
-             () => {
+             (err) => {
+                 if (err && err.code === 1) {
+                   try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
+                 }
                  setGpsStatus('red');
                  showToast('សូមបើក Location ឧបករណ៍របស់អ្នក', 'error');
              },
-             { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+             { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
          );
      } else {
          setGpsStatus('red');
@@ -2288,16 +2737,8 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
     try {
       if (!db) return;
       if (isAdmin || localStorage.getItem('tp_admin_session') === 'true') return;
-      let coords = gpsCoords;
-      if (!coords && navigator.geolocation) {
-        coords = await new Promise(res => {
-          navigator.geolocation.getCurrentPosition(
-            p => res({ lat: p.coords.latitude, lng: p.coords.longitude }),
-            () => res(null),
-            { timeout: 5000, maximumAge: 60000 }
-          );
-        });
-      }
+      // Never prompt for geolocation during background analytics/navigation; use already-captured GPS coords
+      const coords = gpsCoordsRef.current || readCachedGps();
       const actorName = profile?.username || (user?.uid ? localStorage.getItem(`tp_username_${user.uid}`) : '') || 'ភ្ញៀវ';
       const now = Date.now();
       await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_activity_logs'), {
@@ -2386,20 +2827,21 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
 
         // Point 4.1: Alert Admin on new user registration & log activity
         (async () => {
-          let pos = null;
-          if (navigator.geolocation) {
-            pos = await new Promise(res => {
-              navigator.geolocation.getCurrentPosition(
-                p => res({ lat: p.coords.latitude, lng: p.coords.longitude }),
-                () => res(null),
-                { timeout: 5000, maximumAge: 60000 }
-              );
-            });
+          let pos = gpsCoordsRef.current || readCachedGps();
+          if (!pos && navigator.geolocation) {
+            const perm = await queryGpsPermission();
+            if (perm === 'granted') {
+              pos = await new Promise(res => {
+                navigator.geolocation.getCurrentPosition(
+                  p => res({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+                  () => res(null),
+                  { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+                );
+              });
+            }
           }
           if (pos) {
-            setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_data', user.uid), {
-              lastLocation: pos
-            }, { merge: true }).catch(()=>{});
+            persistUserLocation(pos, true);
           }
           // Log new user registration
           addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_activity_logs'), {
@@ -2619,10 +3061,12 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
       if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition(
               (pos) => {
-                  const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+                  const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+                  persistUserLocation(coords, true);
+                  startLiveGpsWatch();
                   setAddForm(prev => ({
                      ...prev,
-                     coords: coords,
+                     coords: { lat: coords.lat, lng: coords.lng },
                      mapUrl: `https://www.google.com/maps?q=${coords.lat},${coords.lng}`
                   }));
                   setIsFormFetchingGps(false);
@@ -2632,7 +3076,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
                   setIsFormFetchingGps(false);
                   showToast('សូមបើក Location ឧបករណ៍របស់អ្នក', 'error');
               },
-              { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+              { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
           );
       } else {
           setIsFormFetchingGps(false);
@@ -2858,18 +3302,19 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
               setCurrentPage={setCurrentPage} notifications={myNotifications} notificationsOpen={notificationsOpen} 
               setNotificationsOpen={setNotificationsOpen} searchQuery={searchQuery} setSearchQuery={setSearchQuery} 
               db={db} appId={appId} user={user} appLogo={appLogo} currentView={currentView} 
+              onDismissNotification={dismissNotification} language={language}
           />
         )}
 
         <div className="flex-1 flex flex-col min-h-0 relative w-full max-w-7xl mx-auto overflow-hidden">
-           {currentView === 'home' && <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2"><HomeView locations={approvedLocations} searchQuery={searchQuery} favorites={favorites} toggleFavorite={toggleFavorite} onOpenLocation={handleOpenLocation} setCurrentView={setCurrentView} profile={profile} showToast={showToast} chatFeatureEnabled={chatFeatureEnabled} isAdmin={isAdmin} homeBannerIcon={homeBannerIcon} isFetchingData={isFetchingData} onLogAction={logUserAction} /></div>}
+           {currentView === 'home' && <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2"><HomeView locations={approvedLocations} searchQuery={searchQuery} favorites={favorites} toggleFavorite={toggleFavorite} onOpenLocation={handleOpenLocation} setCurrentView={setCurrentView} profile={profile} showToast={showToast} chatFeatureEnabled={chatFeatureEnabled} isAdmin={isAdmin} homeBannerIcon={homeBannerIcon} isFetchingData={isFetchingData} onLogAction={logUserAction} language={language} /></div>}
            {currentView === 'info' && (
              <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2">
                <InfoView 
                  locations={approvedLocations} searchQuery={searchQuery} favorites={favorites} toggleFavorite={toggleFavorite} 
                  onOpenLocation={handleOpenLocation} user={user} profile={profile} isAdmin={isAdmin} showToast={showToast} 
                  db={db} appId={appId} authReady={authReady} setCurrentView={setCurrentView} dbRegions={dbRegions} gpsCoords={gpsCoords} 
-                 captureGps={handleGPS} setSearchQuery={setSearchQuery} isFetchingData={isFetchingData} onLogAction={logUserAction}
+                 captureGps={handleGPS} onSaveGps={(coords) => { persistUserLocation(coords, true); startLiveGpsWatch(); }} setSearchQuery={setSearchQuery} isFetchingData={isFetchingData} onLogAction={logUserAction}
                  onOpenAddModal={() => {
                    setAddForm({ 
                      title: '', 
@@ -2889,7 +3334,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
                />
              </div>
            )}
-           {currentView === 'reports' && <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2"><ReportsView locations={approvedLocations} usersList={usersList} appStats={appStats} db={db} appId={appId} authReady={authReady} /></div>}
+           {currentView === 'reports' && <div className="flex-1 overflow-y-auto px-3.5 md:px-6 pb-[calc(90px+env(safe-area-inset-bottom,20px))] hide-scrollbar pt-2"><ReportsView locations={approvedLocations} usersList={usersList} appStats={appStats} db={db} appId={appId} authReady={authReady} language={language} /></div>}
            {currentView === 'chat' && (chatFeatureEnabled || isAdmin) && <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-0"><ChatView chats={chats} user={user} profile={profile} showToast={showToast} db={db} appId={appId} setCurrentView={setCurrentView} isAdmin={isAdmin} chatTargets={chatTargets} myContacts={myContacts} friendRequests={friendRequests} dbRegions={dbRegions} gpsStatus={gpsStatus} captureGps={handleGPS} gpsCoords={gpsCoords} usersList={usersList} activeChatUser={activeChatUser} setActiveChatUser={setActiveChatUser} isSoundMuted={isSoundMuted} setIsSoundMuted={setIsSoundMuted} startRealCall={startRealCall} /></div>}
            {currentView === 'chat' && !chatFeatureEnabled && !isAdmin && (
              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center pb-[calc(90px+env(safe-area-inset-bottom,20px))]">
@@ -2911,7 +3356,7 @@ const unsubLocations = onSnapshot(collection(db, 'artifacts', appId, 'public', '
 
       {/* Hide bottom menu navigation during an active chat interaction context to save screen real estate */}
       {!(currentView === 'chat' && activeChatUser) && (
-        <BottomNav currentView={currentView} setCurrentView={setCurrentView} isAdmin={isAdmin} chatFeatureEnabled={chatFeatureEnabled} />
+        <BottomNav currentView={currentView} setCurrentView={setCurrentView} isAdmin={isAdmin} chatFeatureEnabled={chatFeatureEnabled} language={language} />
       )}
 
       {selectedLocation && (
@@ -3311,8 +3756,9 @@ const BottomNav = ({
   setCurrentView,
   isAdmin,
   chatFeatureEnabled,
+  language,
 }) => {
-  const lang = localStorage.getItem('tp_app_lang') || 'kh';
+  const lang = language || localStorage.getItem('tp_app_lang') || 'kh';
   const L = (kh, en) => (lang === 'en' ? en : kh);
 
   const navItems = [
@@ -3404,8 +3850,8 @@ const BottomNav = ({
   );
 };
 
-const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotificationsOpen, searchQuery, setSearchQuery, db, appId, user, appLogo, currentView }) => {
-    const lang = localStorage.getItem('tp_app_lang') || 'kh';
+const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotificationsOpen, searchQuery, setSearchQuery, db, appId, user, appLogo, currentView, onDismissNotification, language }) => {
+    const lang = language || localStorage.getItem('tp_app_lang') || 'kh';
     const L = (kh, en) => (lang === 'en' ? en : kh);
 
     const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -3420,8 +3866,8 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
     }, []);
 
     return (
-        <div className="bg-white border-b border-slate-200 pt-[calc(env(safe-area-inset-top,8px)+12px)] px-4 pb-4 shadow-sm relative z-40 shrink-0 w-full">
-           <div aria-hidden="true" className="md:hidden fixed top-0 left-0 right-0 bg-white pointer-events-none z-[45]" style={{ height: 'env(safe-area-inset-top, 0px)' }} />
+        <div className="top-app-header bg-white border-b border-slate-200 pt-[calc(env(safe-area-inset-top,8px)+14px)] md:pt-4 px-4 pb-4 shadow-sm relative z-40 shrink-0 w-full">
+           <div aria-hidden="true" className="md:hidden fixed top-0 left-0 right-0 bg-white pointer-events-none z-[45]" style={{ height: 'calc(env(safe-area-inset-top, 0px) + 2px)' }} />
            <div className="flex justify-between items-center mb-3">
               <div className="flex items-center gap-2">
                  <div className="w-8 h-8 bg-white rounded-full flex items-center justify-center overflow-hidden p-0.5 border border-slate-100">
@@ -3449,7 +3895,17 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                  </button>
 
                  <div className="relative">
-                     <button className="p-1.5 bg-slate-50 rounded-full active:scale-95 transition shadow-sm border border-slate-200 relative" onClick={() => setNotificationsOpen(!notificationsOpen)}>
+                     <button className="p-1.5 bg-slate-50 rounded-full active:scale-95 transition shadow-sm border border-slate-200 relative" onClick={() => {
+                        const nextOpen = !notificationsOpen;
+                        setNotificationsOpen(nextOpen);
+                        if (nextOpen) {
+                          try {
+                            if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                              Notification.requestPermission().catch(() => {});
+                            }
+                          } catch {}
+                        }
+                     }}>
                         <Bell className="w-4.5 h-4.5 text-[#0F2B5C]" />
                         {/* ✅ [ចំណុច 4] Badge ស្ថិតនៅជ្រុងខាងលើ-ខាងស្តាំ តម្រឹមជាមួយឆ្អឹងជំនីរ ដោយស្ថិតក្នុងប៊ូតុង (relative) */}
                         {notifications && notifications.length > 0 && (
@@ -3495,7 +3951,7 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                                          </span>
                                       )}
                                     </div>
-                                    <button onClick={async () => { if(db) { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_notifications', n.id)).catch(()=>{}); } }} className="text-slate-400 hover:text-rose-500 shrink-0 p-1 rounded-full"><X className="w-3.5 h-3.5"/></button>
+                                    <button onClick={async () => { if (onDismissNotification) { await onDismissNotification(n); } else if (db) { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_notifications', n.id)).catch(()=>{}); } }} className="text-slate-400 hover:text-rose-500 shrink-0 p-1 rounded-full"><X className="w-3.5 h-3.5"/></button>
                                   </div>
                                 ))
                               }
@@ -3537,8 +3993,8 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
           </div>
         );
       };
-const HomeView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite, onOpenLocation, setCurrentView, profile, showToast, chatFeatureEnabled, isAdmin, homeBannerIcon, isFetchingData, onLogAction }) => {
-  const lang = localStorage.getItem('tp_app_lang') || 'kh';
+const HomeView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite, onOpenLocation, setCurrentView, profile, showToast, chatFeatureEnabled, isAdmin, homeBannerIcon, isFetchingData, onLogAction, language }) => {
+  const lang = language || localStorage.getItem('tp_app_lang') || 'kh';
   const L = (kh, en) => (lang === 'en' ? en : kh);
   const [activeHomeFilter, setActiveHomeFilter] = useState('All');
   
@@ -3679,19 +4135,21 @@ const HomeView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite,
     </div>
   );
 };
-const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite, onOpenLocation, user, profile, isAdmin, showToast, db, appId, authReady = true, setCurrentView, dbRegions, gpsCoords, captureGps, onOpenAddModal, setSearchQuery, isFetchingData, onLogAction }) => {
+const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite, onOpenLocation, user, profile, isAdmin, showToast, db, appId, authReady = true, setCurrentView, dbRegions, gpsCoords, captureGps, onSaveGps, onOpenAddModal, setSearchQuery, isFetchingData, onLogAction }) => {
   const [activeTab, setActiveTab] = useState('រតនមណ្ឌល');
   const [activeFilter, setActiveFilter] = useState('ទាំងអស់');
 
   const [isHowToModalOpen, setIsHowToModalOpen] = useState(false);
-  const [howToData, setHowToData] = useState(null);
+  const [howToData, setHowToData] = useState(() => loadFastCacheSync('how_to_use', null));
   const [isLocating, setIsLocating] = useState(false);
 
   useEffect(() => {
      if(db && appId && authReady) {
          const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'how_to_use'), (docSnap) => {
              if(docSnap.exists()) {
-                 setHowToData(docSnap.data());
+                 const data = docSnap.data();
+                 setHowToData(data);
+                 saveFastCache('how_to_use', data, null, null, 500);
              } else {
                  setHowToData(null);
              }
@@ -3773,6 +4231,11 @@ return matchesLevel;
               (pos) => {
                   setIsLocating(false);
                   const { latitude, longitude } = pos.coords;
+                  if (onSaveGps) {
+                      onSaveGps({ lat: latitude, lng: longitude, accuracy: pos.coords.accuracy, heading: pos.coords.heading, speed: pos.coords.speed });
+                  } else {
+                      saveCachedGps({ lat: latitude, lng: longitude, accuracy: pos.coords.accuracy });
+                  }
                   
                   // ប្រព័ន្ធវិភាគរកទីតាំងជិតបំផុត ដើម្បីកំណត់ឃុំ/ភូមិ
                   let nearestLoc = null;
@@ -3805,11 +4268,14 @@ return matchesLevel;
                       showToast('មិនអាចកំណត់ទីតាំងភូមិ/ឃុំបានទេ ដោយសារខ្វះទិន្នន័យ GPS ក្នុងប្រព័ន្ធ។', 'error');
                   }
               },
-              () => {
+              (err) => {
                   setIsLocating(false);
+                  if (err && err.code === 1) {
+                      try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
+                  }
                   showToast('សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Location ឧបករណ៍របស់អ្នកជាមុនសិន', 'error');
               },
-              { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+              { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
           );
       } else {
           setIsLocating(false);
@@ -3882,12 +4348,17 @@ return matchesLevel;
   );
 };
 
-const ReportsView = ({ locations = [], usersList = [], appStats = {}, db, appId, authReady = true }) => {
-  const [adj, setAdj] = useState({ registeredBase: null, months: {} });
+const ReportsView = ({ locations = [], usersList = [], appStats = {}, db, appId, authReady = true, language }) => {
+  const isEn = (language || (typeof localStorage !== 'undefined' ? localStorage.getItem('tp_app_lang') : 'kh')) === 'en';
+  const [adj, setAdj] = useState(() => loadFastCacheSync('report_adjust', { registeredBase: null, months: {} }));
   useEffect(() => {
     if (!db || !appId || !authReady) return;
     const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'report_adjust'), snap => {
-      if (snap.exists()) setAdj({ registeredBase: null, months: {}, ...snap.data() });
+      if (snap.exists()) {
+        const next = { registeredBase: null, months: {}, ...snap.data() };
+        setAdj(next);
+        saveFastCache('report_adjust', next, null, null, 500);
+      }
     }, () => {});
     return () => unsub();
   }, [db, appId, authReady]);
@@ -3902,6 +4373,7 @@ const ReportsView = ({ locations = [], usersList = [], appStats = {}, db, appId,
   const locsThisYear = (locations || []).filter(l => l && (l.timestamp || 0) >= startOfYearMs).length;
 
   const khmerMonths = ['មករា', 'កុម្ភៈ', 'មីនា', 'មេសា', 'ឧសភា', 'មិថុនា', 'កក្កដា', 'សីហា', 'កញ្ញា', 'តុលា', 'វិច្ឆិកា', 'ធ្នូ'];
+  const displayMonths = isEn ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] : khmerMonths;
 
   // ទិន្នន័យពិតខែចាស់ (index: មិថុនា=5 ... តុលា=9)
   const DEFAULT_BASE_USERS = { 5: 5, 6: 50, 7: 203, 8: 802, 9: 12 };
@@ -3927,7 +4399,7 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
   // អ្នកប្រើជាក់ស្តែងត្រូវរាប់ចូលខែបច្ចុប្បន្នដោយស្វ័យប្រវត្តិ (វិច្ឆិកា → ខែ ១១, ធ្នូ → ខែ ១២ ...)
   const liveOf = (index) => appStats?.monthly?.[`${currentYear}-${String(index + 1).padStart(2, '0')}`] || 0;
 
-  const monthlyData = khmerMonths.map((name, index) => ({
+  const monthlyData = displayMonths.map((name, index) => ({
   name,
   users: baseOf(index) + liveOf(index),
   entries: entriesOf(index),
@@ -3981,7 +4453,7 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
                <ResponsiveContainer width="100%" height="100%">
                  <BarChart data={monthlyData} margin={{ top: 18, right: 4, left: -18, bottom: 0 }}>
                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                   <XAxis dataKey="name" interval={0} axisLine={false} tickLine={false} tick={{fontSize: 8, fill: '#64748b', fontFamily: 'Noto Sans Khmer'}} />
+                   <XAxis dataKey="name" interval={0} axisLine={false} tickLine={false} tick={{fontSize: isEn ? 9 : 8, fill: '#64748b', fontFamily: isEn ? 'system-ui, -apple-system, sans-serif' : 'Noto Sans Khmer'}} />
                    <YAxis axisLine={false} tickLine={false} tick={{fontSize: 9, fill: '#64748b'}} />
                    <Tooltip cursor={false} contentStyle={{fontSize: '11px', borderRadius: '8px'}} />
                    <Bar dataKey="users" fill="#38BDF8" radius={[3,3,0,0]} barSize={14}>
@@ -3998,7 +4470,7 @@ const BASE_REGISTERED_TOTAL = (adj.registeredBase !== null && adj.registeredBase
                <ResponsiveContainer width="100%" height="100%">
                  <LineChart data={monthlyData} margin={{ top: 18, right: 8, left: -18, bottom: 0 }}>
                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                   <XAxis dataKey="name" interval={0} axisLine={false} tickLine={false} tick={{fontSize: 8, fill: '#64748b', fontFamily: 'Noto Sans Khmer'}} />
+                   <XAxis dataKey="name" interval={0} axisLine={false} tickLine={false} tick={{fontSize: isEn ? 9 : 8, fill: '#64748b', fontFamily: isEn ? 'system-ui, -apple-system, sans-serif' : 'Noto Sans Khmer'}} />
                    <YAxis axisLine={false} tickLine={false} tick={{fontSize: 9, fill: '#64748b'}} />
                    <Tooltip contentStyle={{fontSize: '11px', borderRadius: '8px'}} />
                     <Line type="monotone" dataKey="entries" stroke="#0F2B5C" strokeWidth={2} dot={{r: 3, fill: '#0F2B5C'}}>
@@ -4884,7 +5356,7 @@ const ChatView = ({ chats = [], user, profile, showToast, db, appId, setCurrentV
          </div>
       )}
 
-      <div className="p-2.5 border-b border-slate-200 bg-white/95 backdrop-blur-md flex items-center justify-between shrink-0 z-30 shadow-sm" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
+      <div className="chat-top-header p-2.5 border-b border-slate-200 bg-white flex items-center justify-between shrink-0 z-30 shadow-sm" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
         <div className="flex items-center gap-2.5">
            <button onClick={() => setActiveChatUser(null)} className="p-1.5 bg-slate-50 rounded-full border border-slate-200"><ArrowLeft className="w-4.5 h-4.5 text-slate-600"/></button>
            <div className="relative">
@@ -5095,12 +5567,30 @@ const ChatView = ({ chats = [], user, profile, showToast, db, appId, setCurrentV
 
 const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAdmin, setIsAdmin, setCurrentView, usersList = [], isSoundMuted, setIsSoundMuted }) => {
 
-  const getPosOnce = () => new Promise(res => {
-  if (!navigator.geolocation) return res(null);
-  navigator.geolocation.getCurrentPosition(
-    p => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
-    () => res(null), { timeout: 6000, maximumAge: 60000 });
-});
+  const getPosOnce = async () => {
+    const cached = readCachedGps();
+    if (cached && Number.isFinite(Number(cached.lat)) && Number.isFinite(Number(cached.lng))) {
+      return { lat: Number(cached.lat), lng: Number(cached.lng), acc: cached.accuracy || null };
+    }
+    if (!navigator.geolocation) return null;
+    try {
+      const perm = await queryGpsPermission();
+      if (perm !== 'granted') return null;
+    } catch {
+      return null;
+    }
+    return await new Promise(res => {
+      navigator.geolocation.getCurrentPosition(
+        p => {
+          const coords = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+          saveCachedGps(coords);
+          res({ lat: coords.lat, lng: coords.lng, acc: coords.accuracy });
+        },
+        () => res(null),
+        { enableHighAccuracy: false, timeout: 4000, maximumAge: 60000 }
+      );
+    });
+  };
   const currentAdminProfile = isAdmin ? (usersList.find(u => u.id === 'admin_ramit_fixed_uid') || { username: 'ADMIN-SUPPORT', avatar: profile?.avatar }) : null;
   const displayProfile = isAdmin ? currentAdminProfile : profile;
 
@@ -5140,6 +5630,14 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
     const newState = !isSoundMuted;
     if (setIsSoundMuted) setIsSoundMuted(newState);
     localStorage.setItem('tp_sound_muted', newState);
+    if (!newState) {
+      playPingSound();
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          Notification.requestPermission().catch(() => {});
+        }
+      } catch {}
+    }
     showToast(newState ? 'បានបិទសំឡេង (Muted)' : 'បានបើកសំឡេង (Unmuted)');
   };
 
@@ -5188,6 +5686,7 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
 
       // បញ្ជូនទៅ Firebase នៅពីក្រោយ (គ្មាន await)
       if (db) {
+        const attemptsUsed = attempts + 1;
         setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'user_data', 'admin_ramit_fixed_uid'), {
           username: 'ADMIN-SUPPORT',
           role: 'admin',
@@ -5197,6 +5696,42 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
           status: 'online',
           id: 'admin_ramit_fixed_uid'
         }, { merge: true }).catch(() => {});
+
+        // Record every successful Admin login device (even on the 1st correct try) under Security Log -> Device Admin
+        (async () => {
+          try {
+            const dev = getDetailedDeviceInfo(user?.uid);
+            const [ip, pos] = await Promise.all([getClientIP(), getPosOnce()]);
+            let storedName = '';
+            try { storedName = user?.uid ? (localStorage.getItem(`tp_username_${user.uid}`) || '') : ''; } catch {}
+            const localUserName = storedName || profile?.username || 'ភ្ញៀវ';
+            await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'cyber_logs'), {
+              entryKind: 'device_admin',
+              type: attemptsUsed === 1 ? 'Admin login (1st try)' : `Admin login (attempt #${attemptsUsed})`,
+              status: 'success',
+              attemptsUsed,
+              username: localUserName,
+              userId: user?.uid || dev.deviceId,
+              ip,
+              coords: pos ? { lat: pos.lat, lng: pos.lng } : null,
+              device: dev.deviceName,
+              deviceId: dev.deviceId,
+              deviceName: dev.deviceName,
+              model: dev.model,
+              os: dev.os,
+              browser: dev.browser,
+              deviceType: dev.deviceType,
+              isPWA: dev.isPWA,
+              screen: dev.screen,
+              platform: dev.platform,
+              language: dev.language,
+              timezone: dev.timezone,
+              cores: dev.cores,
+              userAgent: dev.userAgent,
+              timestamp: Date.now()
+            });
+          } catch {}
+        })();
       }
       return;
     }
@@ -5419,93 +5954,349 @@ const HACKER_STYLE = [
   { featureType: 'poi', stylers: [{ visibility: 'off' }] },
 ];
 
+let _gmapsAuthFailed = false;
+const _gmapsAuthListeners = new Set();
+if (typeof window !== 'undefined') {
+  const prevAuthFail = window.gm_authFailure;
+  window.gm_authFailure = () => {
+    _gmapsAuthFailed = true;
+    _gmapsAuthListeners.forEach(fn => { try { fn(); } catch {} });
+    if (typeof prevAuthFail === 'function') prevAuthFail();
+  };
+}
+
 const loadGoogleMaps = () => new Promise((resolve, reject) => {
+  if (_gmapsAuthFailed) return reject(new Error('gm_authFailure'));
   if (window.google && window.google.maps) return resolve(window.google.maps);
+  let settled = false;
+  const finishErr = (err) => {
+    if (!settled) { settled = true; clearTimeout(timer); reject(err || new Error('gmaps_failed')); }
+  };
+  const finishOk = () => {
+    if (settled) return;
+    if (_gmapsAuthFailed || !(window.google && window.google.maps)) return finishErr(new Error('gmaps_unavailable'));
+    settled = true; clearTimeout(timer); resolve(window.google.maps);
+  };
+  const timer = setTimeout(() => finishErr(new Error('gmaps_timeout')), 8000);
   const existing = document.getElementById('gmaps-script');
-  if (existing) { existing.addEventListener('load', () => resolve(window.google.maps)); return; }
+  if (existing) {
+    existing.addEventListener('load', finishOk, { once: true });
+    existing.addEventListener('error', finishErr, { once: true });
+    return;
+  }
   const s = document.createElement('script');
   s.id = 'gmaps-script';
   s.src = `https://maps.googleapis.com/maps/api/js?key=${GMAPS_KEY}`;
   s.async = true;
-  s.onload = () => resolve(window.google.maps);
-  s.onerror = reject;
+  s.onload = finishOk;
+  s.onerror = finishErr;
   document.head.appendChild(s);
 });
+
+const loadLeafletMaps = () => new Promise((resolve, reject) => {
+  if (window.L) return resolve(window.L);
+  if (!document.getElementById('leaflet-css-shared')) {
+    const link = document.createElement('link');
+    link.id = 'leaflet-css-shared';
+    link.rel = 'stylesheet';
+    link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(link);
+  }
+  let settled = false;
+  const finishErr = (err) => { if (!settled) { settled = true; clearTimeout(timer); reject(err || new Error('leaflet_failed')); } };
+  const finishOk = () => { if (!settled) { settled = true; clearTimeout(timer); window.L ? resolve(window.L) : reject(new Error('leaflet_missing')); } };
+  const timer = setTimeout(() => finishErr(new Error('leaflet_timeout')), 8000);
+  const existing = document.getElementById('leaflet-js-shared');
+  if (existing) {
+    existing.addEventListener('load', finishOk, { once: true });
+    existing.addEventListener('error', finishErr, { once: true });
+    return;
+  }
+  const s = document.createElement('script');
+  s.id = 'leaflet-js-shared';
+  s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+  s.async = true;
+  s.onload = finishOk;
+  s.onerror = finishErr;
+  document.head.appendChild(s);
+});
+
+const escMapHtml = (v) => safeStr(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const AdminLiveTrackerMap = ({ usersList }) => {
   const mapDivRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef({});
+  const markerDataRef = useRef({});
   const geoCacheRef = useRef({});
   const fittedRef = useRef(false);
-  const [mapsError, setMapsError] = useState(false);
-  const [ready, setReady] = useState(false);
+  const geocoderRef = useRef(null);
+  const [engine, setEngine] = useState('loading'); // 'loading' | 'google' | 'leaflet' | 'error'
+  const [mapReady, setMapReady] = useState(false);
 
-  const realUsers = useMemo(() => (usersList || []).filter(u => u && u.id !== 'admin_ramit_fixed_uid' && u.username && u.username !== 'ភ្ញៀវ'), [usersList]);
-  const located = useMemo(() => realUsers.filter(u => u.lastLocation && u.lastLocation.lat && u.lastLocation.lng), [realUsers]);
+  const realUsers = useMemo(
+    () => (usersList || []).filter(u => u && u.id !== 'admin_ramit_fixed_uid' && u.username && u.username !== 'ភ្ញៀវ'),
+    [usersList]
+  );
+
+  const located = useMemo(() => {
+    const items = [];
+    realUsers.forEach(u => {
+      const lat = Number(u.lastLocation?.lat);
+      const lng = Number(u.lastLocation?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+      const updatedAt = Number(u.lastLocation?.updatedAt || u.lastLocation?.timestamp || u.lastActive || 0);
+      const accuracy = Number.isFinite(Number(u.lastLocation?.accuracy)) ? Math.round(Number(u.lastLocation.accuracy)) : null;
+      const online = (Date.now() - (u.lastActive || updatedAt || 0)) < 120000;
+      items.push({ user: u, pos: { lat, lng }, updatedAt, accuracy, online });
+    });
+    items.sort((a, b) => (b.online - a.online) || (b.updatedAt - a.updatedAt));
+    return items;
+  }, [realUsers]);
+
   const onlineCount = realUsers.filter(u => (Date.now() - (u.lastActive || 0)) < 120000).length;
 
+  // Choose map engine (Google Maps with automatic fallback to Leaflet/OpenStreetMap on auth/network failure)
   useEffect(() => {
     let cancelled = false;
-    loadGoogleMaps().then(maps => {
-      if (cancelled || !mapDivRef.current || mapRef.current) return;
-      mapRef.current = new maps.Map(mapDivRef.current, {
-        center: { lat: 13.0, lng: 103.0 }, zoom: 7, styles: HACKER_STYLE,
-        disableDefaultUI: true, zoomControl: true, backgroundColor: '#020a05',
-      });
-      setReady(true);
-    }).catch(() => setMapsError(true));
-    return () => { cancelled = true; };
+    const switchToLeaflet = () => {
+      if (cancelled) return;
+      if (mapRef.current && typeof mapRef.current.remove === 'function') {
+        try { mapRef.current.remove(); } catch {}
+      }
+      mapRef.current = null;
+      markersRef.current = {};
+      fittedRef.current = false;
+      setMapReady(false);
+      loadLeafletMaps()
+        .then(() => { if (!cancelled) setEngine('leaflet'); })
+        .catch(() => { if (!cancelled) setEngine('error'); });
+    };
+
+    _gmapsAuthListeners.add(switchToLeaflet);
+    loadGoogleMaps()
+      .then(() => { if (!cancelled && !_gmapsAuthFailed) setEngine('google'); })
+      .catch(switchToLeaflet);
+
+    return () => {
+      cancelled = true;
+      _gmapsAuthListeners.delete(switchToLeaflet);
+    };
   }, []);
 
+  // Initialize map instance for the active engine
   useEffect(() => {
-    if (!ready || !mapRef.current) return;
-    const maps = window.google.maps;
-    const map = mapRef.current;
-    const seen = new Set();
-    const geocoder = new maps.Geocoder();
-    const info = markersRef.current.__info || (markersRef.current.__info = new maps.InfoWindow());
+    if ((engine !== 'google' && engine !== 'leaflet') || !mapDivRef.current) return;
+    let cancelled = false;
+    setMapReady(false);
+    markersRef.current = {};
+    fittedRef.current = false;
 
-    located.forEach(u => {
-      seen.add(u.id);
-      const pos = { lat: u.lastLocation.lat, lng: u.lastLocation.lng };
-      const online = (Date.now() - (u.lastActive || 0)) < 120000;
-      let m = markersRef.current[u.id];
-      const icon = { path: maps.SymbolPath.CIRCLE, scale: 7, fillColor: online ? '#22c55e' : '#166534', fillOpacity: 1, strokeColor: '#bbf7d0', strokeWeight: 1.5 };
-      if (!m) {
-        m = new maps.Marker({ position: pos, map, icon, title: safeStr(u.username) });
-        m.addListener('click', () => {
-          const key = `${pos.lat.toFixed(3)},${pos.lng.toFixed(3)}`;
-          const show = (place) => {
-            info.setContent(`<div style="font-family:monospace;color:#052e16;font-size:12px"><b>${safeStr(u.username).replace(/</g, '&lt;')}</b><br/>${place}<br/>${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}</div>`);
-            info.open(map, m);
-          };
-          if (geoCacheRef.current[key]) return show(geoCacheRef.current[key]);
-          geocoder.geocode({ location: pos }, (res, status) => {
-            const place = status === 'OK' && res[0] ? res[0].formatted_address.replace(/</g, '&lt;') : '(មិនស្គាល់អាសយដ្ឋាន)';
+    if (engine === 'google' && window.google?.maps) {
+      const maps = window.google.maps;
+      mapRef.current = new maps.Map(mapDivRef.current, {
+        center: { lat: 12.95, lng: 102.9 },
+        zoom: 9,
+        styles: HACKER_STYLE,
+        disableDefaultUI: true,
+        zoomControl: true,
+        backgroundColor: '#020a05',
+      });
+      geocoderRef.current = new maps.Geocoder();
+      setMapReady(true);
+    } else if (engine === 'leaflet' && window.L) {
+      const L = window.L;
+      const map = L.map(mapDivRef.current, { zoomControl: true, attributionControl: false }).setView([12.95, 102.9], 9);
+      const darkTiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd' }).addTo(map);
+      let fellBack = false;
+      darkTiles.on('tileerror', () => {
+        if (fellBack || cancelled) return;
+        fellBack = true;
+        try {
+          map.removeLayer(darkTiles);
+          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+        } catch {}
+      });
+      mapRef.current = map;
+      setMapReady(true);
+      setTimeout(() => { try { if (!cancelled) map.invalidateSize(); } catch {} }, 180);
+    }
+
+    return () => {
+      cancelled = true;
+      if (engine === 'leaflet' && mapRef.current && typeof mapRef.current.remove === 'function') {
+        try { mapRef.current.remove(); } catch {}
+      }
+      mapRef.current = null;
+      markersRef.current = {};
+    };
+  }, [engine]);
+
+  const buildPopupHtml = (entry, placeText) => {
+    const { user: u, pos, accuracy, updatedAt, online } = entry;
+    const timeStr = updatedAt ? `${new Date(updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} • ${new Date(updatedAt).toLocaleDateString()}` : '-';
+    const accStr = accuracy !== null ? ` • ±${accuracy}m` : '';
+    const mapHref = `https://www.google.com/maps?q=${encodeURIComponent(`${pos.lat},${pos.lng}`)}`;
+    return `<div style="font-family:monospace;color:#052e16;font-size:11.5px;line-height:1.45;min-width:170px">
+      <div style="font-weight:900;font-size:12.5px;margin-bottom:2px">${online ? '🟢' : '⚪'} ${escMapHtml(u.username)}</div>
+      ${placeText ? `<div style="color:#14532d;margin-bottom:2px">${escMapHtml(placeText)}</div>` : ''}
+      <div style="color:#166534">${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}${escMapHtml(accStr)}</div>
+      <div style="color:#475569;font-size:10px;margin-top:2px">${escMapHtml(timeStr)}</div>
+      <a href="${mapHref}" target="_blank" rel="noreferrer" style="display:inline-block;margin-top:5px;padding:3px 8px;background:#16a34a;color:#fff;border-radius:6px;text-decoration:none;font-weight:700;font-size:10px">Google Maps ↗</a>
+    </div>`;
+  };
+
+  const openEntryPopup = (id) => {
+    const entry = markerDataRef.current[id];
+    const m = markersRef.current[id];
+    const map = mapRef.current;
+    if (!entry || !m || !map) return;
+
+    if (engine === 'google' && window.google?.maps) {
+      const maps = window.google.maps;
+      const info = markersRef.current.__info || (markersRef.current.__info = new maps.InfoWindow());
+      const key = `${entry.pos.lat.toFixed(3)},${entry.pos.lng.toFixed(3)}`;
+      const show = (place) => {
+        const latest = markerDataRef.current[id] || entry;
+        info.setContent(buildPopupHtml(latest, place));
+        info.open(map, m);
+      };
+      if (geoCacheRef.current[key]) return show(geoCacheRef.current[key]);
+      show('');
+      if (geocoderRef.current) {
+        geocoderRef.current.geocode({ location: entry.pos }, (res, status) => {
+          const place = status === 'OK' && res && res[0] ? res[0].formatted_address : '';
+          if (place) {
             geoCacheRef.current[key] = place;
             show(place);
-          });
+          }
         });
-        markersRef.current[u.id] = m;
-      } else {
-        m.setPosition(pos);
-        m.setIcon(icon);
+      }
+    } else if (engine === 'leaflet') {
+      m.bindPopup(buildPopupHtml(entry, '')).openPopup();
+    }
+  };
+
+  const fitAllMarkers = () => {
+    const map = mapRef.current;
+    if (!map || located.length === 0) return;
+    if (engine === 'google' && window.google?.maps) {
+      if (located.length === 1) {
+        map.panTo(located[0].pos);
+        map.setZoom(15);
+        return;
+      }
+      const b = new window.google.maps.LatLngBounds();
+      located.forEach(item => b.extend(item.pos));
+      map.fitBounds(b, 60);
+    } else if (engine === 'leaflet' && window.L) {
+      if (located.length === 1) {
+        map.setView([located[0].pos.lat, located[0].pos.lng], 15);
+        return;
+      }
+      const bounds = window.L.latLngBounds(located.map(item => [item.pos.lat, item.pos.lng]));
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+    }
+  };
+
+  const focusUser = (id) => {
+    const entry = markerDataRef.current[id];
+    const map = mapRef.current;
+    if (!entry || !map) return;
+    const target = entry.displayPos || entry.pos;
+    if (engine === 'google') {
+      map.panTo(target);
+      if ((map.getZoom() || 0) < 15) map.setZoom(16);
+    } else if (engine === 'leaflet') {
+      map.setView([target.lat, target.lng], Math.max(map.getZoom() || 0, 16), { animate: true });
+    }
+    openEntryPopup(id);
+  };
+
+  // Sync markers whenever live located users change (with dynamic ref lookup to prevent stale closures)
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current;
+    const seen = new Set();
+
+    if (located.length === 0) {
+      fittedRef.current = false;
+    }
+
+    // Apply tiny display-only spiral offset when multiple users share identical coordinates
+    const coordCounts = {};
+    located.forEach(item => {
+      const uid = item.user.id;
+      seen.add(uid);
+      const bucket = `${Math.round(item.pos.lat * 100000)},${Math.round(item.pos.lng * 100000)}`;
+      const idx = coordCounts[bucket] || 0;
+      coordCounts[bucket] = idx + 1;
+      let displayPos = item.pos;
+      if (idx > 0) {
+        const angle = idx * 2.39996;
+        const radius = 0.00008 * Math.sqrt(idx);
+        displayPos = { lat: item.pos.lat + Math.sin(angle) * radius, lng: item.pos.lng + Math.cos(angle) * radius };
+      }
+      const enriched = { ...item, displayPos };
+      markerDataRef.current[uid] = enriched;
+
+      let m = markersRef.current[uid];
+      if (engine === 'google' && window.google?.maps) {
+        const maps = window.google.maps;
+        const icon = {
+          path: maps.SymbolPath.CIRCLE,
+          scale: item.online ? 8 : 6.5,
+          fillColor: item.online ? '#22c55e' : '#166534',
+          fillOpacity: 1,
+          strokeColor: '#bbf7d0',
+          strokeWeight: 1.8,
+        };
+        if (!m) {
+          m = new maps.Marker({ position: displayPos, map, icon, title: safeStr(item.user.username) });
+          m.addListener('click', () => openEntryPopup(uid));
+          markersRef.current[uid] = m;
+        } else {
+          m.setPosition(displayPos);
+          m.setIcon(icon);
+          m.setTitle(safeStr(item.user.username));
+        }
+      } else if (engine === 'leaflet' && window.L) {
+        const L = window.L;
+        const style = {
+          radius: item.online ? 8 : 6.5,
+          fillColor: item.online ? '#22c55e' : '#166534',
+          color: '#bbf7d0',
+          weight: 2,
+          fillOpacity: 0.95,
+        };
+        if (!m) {
+          m = L.circleMarker([displayPos.lat, displayPos.lng], style).addTo(map);
+          m.bindTooltip(safeStr(item.user.username), { direction: 'top', offset: [0, -6] });
+          m.on('click', () => openEntryPopup(uid));
+          markersRef.current[uid] = m;
+        } else {
+          m.setLatLng([displayPos.lat, displayPos.lng]);
+          m.setStyle(style);
+        }
       }
     });
 
     Object.keys(markersRef.current).forEach(id => {
-      if (id !== '__info' && !seen.has(id)) { markersRef.current[id].setMap(null); delete markersRef.current[id]; }
+      if (id !== '__info' && !seen.has(id)) {
+        const old = markersRef.current[id];
+        if (engine === 'google') old.setMap(null);
+        else if (engine === 'leaflet') old.remove();
+        delete markersRef.current[id];
+        delete markerDataRef.current[id];
+      }
     });
 
     if (!fittedRef.current && located.length > 0) {
-      const b = new maps.LatLngBounds();
-      located.forEach(u => b.extend({ lat: u.lastLocation.lat, lng: u.lastLocation.lng }));
-      map.fitBounds(b, 60);
-      if (located.length === 1) map.setZoom(13);
+      fitAllMarkers();
       fittedRef.current = true;
     }
-  }, [located, ready]);
+  }, [located, mapReady, engine]);
 
   return (
     <div className="w-full space-y-3 font-mono">
@@ -5517,13 +6308,68 @@ const AdminLiveTrackerMap = ({ usersList }) => {
           </div>
         ))}
       </div>
-      {mapsError ? (
-        <div className="h-[60vh] flex items-center justify-center bg-black border border-green-800 rounded-xl text-green-500 text-[12px] font-khmer p-4 text-center">
-          មិនអាចផ្ទុក Google Maps បានទេ។ សូមពិនិត្យ API key (Maps JavaScript API ត្រូវបានបើក និង Referrer ត្រឹមត្រូវ)។
+
+      {located.length > 0 && (engine === 'google' || engine === 'leaflet') && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={fitAllMarkers}
+            className="px-3 py-1.5 rounded-lg bg-black hover:bg-green-950 text-green-400 border border-green-700/70 text-[11px] font-khmer font-bold flex items-center gap-1.5 active:scale-95 transition"
+          >
+            <MapPin className="w-3.5 h-3.5" /> ផ្តោតទាំងអស់
+          </button>
+        </div>
+      )}
+
+      {engine === 'error' ? (
+        <div className="h-[52vh] flex items-center justify-center bg-black border border-green-800 rounded-xl text-green-500 text-[12px] font-khmer p-4 text-center">
+          មិនអាចផ្ទុកផែនទីបានទេ។ សូមពិនិត្យការតភ្ជាប់អ៊ីនធឺណិត ហើយព្យាយាមម្តងទៀត។
         </div>
       ) : (
-        <div ref={mapDivRef} className="w-full h-[60vh] min-h-[400px] rounded-xl overflow-hidden border border-green-800 bg-black" />
+        <div key={engine} ref={mapDivRef} className="w-full h-[55vh] min-h-[360px] rounded-xl overflow-hidden border border-green-800 bg-black relative z-0" />
       )}
+
+      <div className="bg-black border border-green-800/80 rounded-xl p-2.5 space-y-1.5">
+        <div className="text-[11px] font-khmer font-bold text-green-400 px-1 flex items-center justify-between">
+          <span>បញ្ជីទីតាំងអ្នកប្រើប្រាស់ ({located.length})</span>
+        </div>
+        {located.length === 0 ? (
+          <p className="text-center py-4 text-[11px] font-khmer text-green-700">មិនទាន់មានអ្នកប្រើប្រាស់អនុញ្ញាតទីតាំង GPS នៅឡើយទេ</p>
+        ) : (
+          <div className="max-h-[210px] overflow-y-auto space-y-1.5 pr-1 hide-scrollbar">
+            {located.map(item => (
+              <div
+                key={item.user.id}
+                onClick={() => focusUser(item.user.id)}
+                className="flex items-center justify-between gap-2 p-2 rounded-lg bg-green-950/30 hover:bg-green-950/60 border border-green-900/60 cursor-pointer transition"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${item.online ? 'bg-green-400 animate-pulse' : 'bg-green-800'}`} />
+                    <span className="text-[12px] font-bold text-green-200 truncate font-khmer">{safeStr(item.user.username)}</span>
+                    {item.accuracy !== null && (
+                      <span className="text-[9.5px] text-green-500 shrink-0">±{item.accuracy}m</span>
+                    )}
+                  </div>
+                  <div className="text-[9.5px] text-green-600 mt-0.5 truncate">
+                    {item.pos.lat.toFixed(5)}, {item.pos.lng.toFixed(5)}
+                    {item.updatedAt ? ` • ${new Date(item.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                  </div>
+                </div>
+                <a
+                  href={`https://www.google.com/maps?q=${encodeURIComponent(`${item.pos.lat},${item.pos.lng}`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="shrink-0 px-2 py-1 rounded-md bg-green-700/30 hover:bg-green-700/50 text-green-300 border border-green-700/60 text-[10px] font-khmer font-bold flex items-center gap-1"
+                >
+                  <MapPin className="w-3 h-3" /> Maps
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
@@ -5757,6 +6603,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   const [selectedMsgTargets, setSelectedMsgTargets] = useState([]);
   const [msgUserSearch, setMsgUserSearch] = useState('');
   const [activitySubTab, setActivitySubTab] = useState('actions');
+  const [securitySubTab, setSecuritySubTab] = useState('breach');
   const [activityFilter, setActivityFilter] = useState('all');
   const [isRestoringActivity, setIsRestoringActivity] = useState(false);
   const [editingLoc, setEditingLoc] = useState(null);
@@ -6029,14 +6876,14 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
       });
   };
 
-  const clearLog = (id = null) => {
+  const clearLog = (id = null, kind = 'breach') => {
       openConfirm("បញ្ជាក់ការលុប", "តើអ្នកពិតជាចង់លុបកំណត់ត្រាសុវត្ថិភាពនេះមែនទេ?", async () => {
          if (db) {
-            if(id) await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cyber_logs', id));
-            else {
-                cyberLogs?.forEach(async l => {
-                  if(l) await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cyber_logs', l.id)).catch(()=>{});
-                });
+            if (id) {
+              await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cyber_logs', id)).catch(() => {});
+            } else {
+              const targets = (cyberLogs || []).filter(l => l && (kind === 'device_admin' ? l.entryKind === 'device_admin' : l.entryKind !== 'device_admin'));
+              await Promise.all(targets.map(l => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'cyber_logs', l.id)).catch(() => {})));
             }
          }
          showToast('សម្អាតបានជោគជ័យ');
@@ -6438,54 +7285,62 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
   if (!db) return showToast('Offline Sandbox Mode');
   const realUsers = (usersList || []).filter(u => u && u.id && u.id !== 'admin_ramit_fixed_uid' && u.username && u.username !== 'ភ្ញៀវ');
   const targets = sendMode === 'all' ? realUsers : realUsers.filter(u => selectedMsgTargets.includes(u.id));
-  if (targets.length === 0) return showToast('សូមជ្រើសរើសអ្នកទទួលយ៉ាងហោចណាស់ម្នាក់', 'error');
-  openConfirm('ផ្ញើសារ', `ផ្ញើសារទៅ ${targets.length} នាក់?`, async () => {
+  if (sendMode === 'select' && targets.length === 0) return showToast('សូមជ្រើសរើសអ្នកទទួលយ៉ាងហោចណាស់ម្នាក់', 'error');
+  const confirmText = sendMode === 'all'
+    ? (realUsers.length > 0 ? `ផ្ញើសារទៅអ្នកប្រើទាំងអស់ (${realUsers.length} នាក់)?` : 'ផ្ញើសារទៅអ្នកប្រើទាំងអស់?')
+    : `ផ្ញើសារទៅ ${targets.length} នាក់?`;
+  openConfirm('ផ្ញើសារ', confirmText, async () => {
+    const now = Date.now();
     const base = { msgType: 'text', userId: 'admin_ramit_fixed_uid', userName: 'ADMIN-SUPPORT', seen: false, edited: false, text };
     if (sendMode === 'all') {
-      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), { ...base, target: 'all', timestamp: Date.now() }).catch(() => {});
-    }
-    for (const u of targets) {
-      if (sendMode === 'select') {
-        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), { ...base, target: u.id, timestamp: Date.now() }).catch(() => {});
-      }
-      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications'), {
-        targetId: u.id, title: '📢 សារពី Admin', msg: text, type: 'info', timestamp: Date.now()
-      }).catch(() => {});
+      await Promise.all([
+        addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), { ...base, target: 'all', timestamp: now }).catch(() => {}),
+        addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications'), {
+          targetId: 'all', sentBy: 'admin_ramit_fixed_uid', sendMode: 'all', title: '📢 សារពី Admin', msg: text, type: 'info', timestamp: now
+        }).catch(() => {}),
+      ]);
+    } else {
+      await Promise.all(targets.flatMap(u => [
+        addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), { ...base, target: u.id, timestamp: now }).catch(() => {}),
+        addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications'), {
+          targetId: u.id, sentBy: 'admin_ramit_fixed_uid', sendMode: 'select', title: '📢 សារពី Admin', msg: text, type: 'info', timestamp: now
+        }).catch(() => {}),
+      ]));
     }
     setBroadcastMessage('');
     setSelectedMsgTargets([]);
-    showToast(`បានផ្ញើសារទៅ ${targets.length} នាក់ ✅`);
+    showToast(sendMode === 'all' ? 'បានផ្ញើសារទៅអ្នកប្រើទាំងអស់ ✅' : `បានផ្ញើសារទៅ ${targets.length} នាក់ ✅`);
   });
 };
   const handleSendBroadcast = async () => {
-    if (!broadcastMessage.trim()) return showToast('សូមបញ្ជូលសារប្រកាសសិន', 'error');
+    const text = broadcastMessage.trim();
+    if (!text) return showToast('សូមបញ្ជូលសារប្រកាសសិន', 'error');
     if (!db) return showToast('Offline Sandbox Mode');
     
     openConfirm("ផ្ញើសារប្រកាស (Broadcast)", "តើអ្នកពិតជាចង់ផ្ញើសារនេះទៅកាន់ User ទាំងអស់មែនទេ? សារនេះនឹងធ្លាក់ចូលប្រអប់សាររបស់ User គ្រប់ៗគ្នា។", async () => {
         try {
-            await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), {
-              text: broadcastMessage.trim(), 
-              msgType: 'text',
-              target: 'all', 
-              userId: 'admin_ramit_fixed_uid', 
-              userName: 'ADMIN-SUPPORT', 
-              seen: false,
-              edited: false,
-              timestamp: Date.now()
-            });
-            
-            // បាញ់ Notification ទៅកាន់ User ទាំងអស់ដើម្បីឲ្យលោតសំឡេង និងចូលប្រអប់សារ
-            usersList.forEach(u => {
-               if (u.id && u.id !== 'admin_ramit_fixed_uid' && u.username !== 'ភ្ញៀវ') {
-                   addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications'), {
-                      targetId: u.id,
-                      title: '📢 សារប្រកាសពី Admin',
-                      msg: broadcastMessage.trim(),
-                      type: 'info',
-                      timestamp: Date.now()
-                   }).catch(()=>{});
-               }
-            });
+            const now = Date.now();
+            await Promise.all([
+              addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'CHAT_DATA'), {
+                text, 
+                msgType: 'text',
+                target: 'all', 
+                userId: 'admin_ramit_fixed_uid', 
+                userName: 'ADMIN-SUPPORT', 
+                seen: false,
+                edited: false,
+                timestamp: now
+              }),
+              addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'user_notifications'), {
+                targetId: 'all',
+                sentBy: 'admin_ramit_fixed_uid',
+                sendMode: 'all',
+                title: '📢 សារប្រកាសពី Admin',
+                msg: text,
+                type: 'info',
+                timestamp: now
+              })
+            ]);
 
             setBroadcastMessage('');
             showToast('បានផ្ញើសារប្រកាសទៅកាន់ User ទាំងអស់រួចរាល់ ✅', 'success');
@@ -7532,19 +8387,46 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
              </div>
           )}
 
-          {activeTab === 'security' && (
+          {activeTab === 'security' && (() => {
+             const breachLogs = (cyberLogs || []).filter(l => l && l.entryKind !== 'device_admin');
+             const deviceAdminLogs = (cyberLogs || []).filter(l => l && l.entryKind === 'device_admin');
+             let myDeviceId = '';
+             try { myDeviceId = localStorage.getItem('tp_cambodia_device_id') || ''; } catch {}
+             return (
              <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 space-y-4 animate-in fade-in">
-                 <div className="flex justify-between items-center border-b border-slate-100 pb-2">
-                     <h3 className="font-black text-[13px] text-[#0F2B5C] flex items-center gap-1.5"><Shield className="w-4.5 h-4.5 text-rose-500"/> SECURITY CYBER LOGS</h3>
-                     <button onClick={() => clearLog()} className="text-[10px] bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg font-black flex items-center gap-1">
+                 <div className="flex justify-between items-center border-b border-slate-100 pb-2 gap-2">
+                     <h3 className="font-black text-[13px] text-[#0F2B5C] flex items-center gap-1.5">
+                       {securitySubTab === 'device_admin' ? <Smartphone className="w-4.5 h-4.5 text-[#0F2B5C]"/> : <Shield className="w-4.5 h-4.5 text-rose-500"/>}
+                       {securitySubTab === 'device_admin' ? 'DEVICE ADMIN' : 'SECURITY CYBER LOGS'}
+                     </h3>
+                     <button onClick={() => clearLog(null, securitySubTab)} className="text-[10px] bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg font-black flex items-center gap-1 shrink-0">
                         <Trash2 className="w-3.5 h-3.5"/> សម្អាត Logs ទាំងអស់
                      </button>
                  </div>
-                 <div className="space-y-2.5 max-h-[350px] overflow-y-auto pr-1 hide-scrollbar">
-                     {cyberLogs.length === 0 ? (
+
+                 <div className="flex bg-slate-100 p-1 rounded-xl gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSecuritySubTab('breach')}
+                      className={`flex-1 py-2 px-2 rounded-lg text-[11px] font-black transition-all flex items-center justify-center gap-1.5 ${securitySubTab === 'breach' ? 'bg-[#0F2B5C] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-200'}`}
+                    >
+                      <Shield className="w-3.5 h-3.5" /> Security Logs ({breachLogs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSecuritySubTab('device_admin')}
+                      className={`flex-1 py-2 px-2 rounded-lg text-[11px] font-black transition-all flex items-center justify-center gap-1.5 ${securitySubTab === 'device_admin' ? 'bg-[#0F2B5C] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-200'}`}
+                    >
+                      <Smartphone className="w-3.5 h-3.5" /> Device Admin ({deviceAdminLogs.length})
+                    </button>
+                 </div>
+
+                 {securitySubTab === 'breach' ? (
+                 <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1 hide-scrollbar">
+                     {breachLogs.length === 0 ? (
                          <p className="text-center py-8 text-[11px] font-bold text-slate-400">គ្មានសកម្មភាពគួរឱ្យសង្ស័យឡើយ ✅</p>
                      ) : (
-                         cyberLogs.map(log => log && (
+                         breachLogs.map(log => log && (
                              <div key={log.id} className="p-3 bg-rose-50/50 rounded-xl border border-rose-100 flex justify-between items-start gap-2 text-left">
                                  <div>
                                      <p className="text-[12px] font-black text-rose-600 flex items-center gap-1">⚠️ {safeStr(log.type)}</p>
@@ -7569,8 +8451,74 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                          ))
                      )}
                  </div>
+                 ) : (
+                 <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1 hide-scrollbar">
+                     <p className="text-[10.5px] text-slate-500 font-bold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                       កត់ត្រាឧបករណ៍ទាំងអស់ដែលបានចូលគណនី Admin ដោយជោគជ័យ (រួមទាំងការវាយលេខសម្ងាត់ត្រូវតែ ១ ដង)។
+                     </p>
+                     {deviceAdminLogs.length === 0 ? (
+                         <p className="text-center py-8 text-[11px] font-bold text-slate-400">មិនទាន់មានកំណត់ត្រាឧបករណ៍ចូល Admin នៅឡើយទេ</p>
+                     ) : (
+                         deviceAdminLogs.map(log => {
+                           const isThisDevice = Boolean(myDeviceId && log.deviceId && log.deviceId === myDeviceId);
+                           const attemptsUsed = Number(log.attemptsUsed || 1);
+                           const hasCoords = log.coords && Number.isFinite(Number(log.coords.lat)) && Number.isFinite(Number(log.coords.lng));
+                           return (
+                             <div key={log.id} className={`p-3 rounded-xl border flex justify-between items-start gap-2.5 text-left ${isThisDevice ? 'bg-emerald-50/40 border-emerald-200' : 'bg-amber-50/50 border-amber-200'}`}>
+                                 <div className="min-w-0 flex-1 space-y-1">
+                                     <div className="flex items-start gap-1.5 flex-wrap">
+                                         <p className="text-[12px] font-black text-[#0F2B5C] flex items-center gap-1.5">
+                                           <Smartphone className={`w-3.5 h-3.5 shrink-0 ${isThisDevice ? 'text-emerald-600' : 'text-amber-600'}`} />
+                                           <span>{safeStr(log.deviceName || log.device)}</span>
+                                         </p>
+                                     </div>
+                                     <div className="flex flex-wrap gap-1 pt-0.5">
+                                         <span className="px-2 py-0.5 rounded-md text-[9.5px] font-black bg-sky-50 text-sky-700 border border-sky-200">
+                                           {attemptsUsed === 1 ? 'វាយត្រូវតែ ១ ដង' : `លើកទី ${attemptsUsed}`}
+                                         </span>
+                                         <span className={`px-2 py-0.5 rounded-md text-[9.5px] font-black border ${isThisDevice ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-rose-100 text-rose-700 border-rose-200'}`}>
+                                           {isThisDevice ? 'ឧបករណ៍នេះ' : 'ឧបករណ៍ផ្សេង!'}
+                                         </span>
+                                         {log.isPWA && (
+                                           <span className="px-2 py-0.5 rounded-md text-[9.5px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200">PWA</span>
+                                         )}
+                                     </div>
+                                     <p className="text-[10.5px] text-slate-600 pt-0.5">
+                                       គណនីឧបករណ៍: <span className="font-bold text-slate-800">{safeStr(log.username || 'ភ្ញៀវ')}</span> | IP: <span className="font-bold text-slate-800">{safeStr(log.ip || '-')}</span>
+                                     </p>
+                                     <p className="text-[9.5px] text-slate-500 font-bold break-all">
+                                       ID ឧបករណ៍: <span className="font-mono text-slate-700">{safeStr(log.deviceId || log.userId || '-')}</span>
+                                     </p>
+                                     <p className="text-[9.5px] text-slate-500 font-medium">
+                                       OS: <span className="font-bold text-slate-700">{safeStr(log.os || '-')}</span> | Browser: <span className="font-bold text-slate-700">{safeStr(log.browser || '-')}</span>
+                                       {log.screen ? <> | អេក្រង់: <span className="font-bold text-slate-700">{safeStr(log.screen)}</span></> : null}
+                                       {log.timezone ? <> | ម៉ោងតំបន់: <span className="font-bold text-slate-700">{safeStr(log.timezone)}</span></> : null}
+                                     </p>
+                                     {hasCoords && (
+                                       <a
+                                         href={`https://www.google.com/maps?q=${encodeURIComponent(`${log.coords.lat},${log.coords.lng}`)}`}
+                                         target="_blank"
+                                         rel="noreferrer"
+                                         className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-1 bg-[#0F2B5C] hover:bg-slate-800 text-white rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all"
+                                       >
+                                         <MapPin className="w-3 h-3" /> ទីតាំង
+                                       </a>
+                                     )}
+                                 </div>
+                                 <div className="text-right shrink-0">
+                                     <span className="text-[8.5px] text-slate-500 font-bold block">{log.timestamp ? new Date(log.timestamp).toLocaleDateString() : ''}</span>
+                                     <span className="text-[8.5px] text-slate-400 font-bold block">{log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : ''}</span>
+                                     <button onClick={() => clearLog(log.id)} className="p-1 text-rose-500 hover:text-rose-700 mt-1.5 block ml-auto"><Trash2 className="w-3.5 h-3.5"/></button>
+                                 </div>
+                             </div>
+                           );
+                         })
+                     )}
+                 </div>
+                 )}
              </div>
-          )}
+             );
+          })()}
 
           {activeTab === 'settings' && (
              <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 space-y-4 animate-in fade-in">
@@ -7727,7 +8675,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                      return (
                      <div key={loc.id} className="p-3 bg-slate-50 rounded-xl flex flex-col md:flex-row justify-between md:items-center gap-3 border border-slate-200 shadow-sm animate-in slide-in-from-bottom-2">
                         <div className="flex items-start gap-3 w-full md:w-auto">
-                          <img src={loc.image || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=300'} className="w-16 aspect-[16/10] object-cover rounded-lg bg-slate-200 shrink-0 shadow-sm border border-slate-200" alt="loc"/>
+                          {loc.image ? <img src={loc.image} loading="lazy" decoding="async" className="w-16 aspect-[16/10] object-cover rounded-lg bg-slate-200 shrink-0 shadow-sm border border-slate-200" alt="loc"/> : <div className="w-16 aspect-[16/10] rounded-lg bg-slate-200 shrink-0 border border-slate-200 flex items-center justify-center text-slate-400"><MapPin className="w-4 h-4"/></div>}
                           <div className="flex-1">
                             <p className="font-black text-[13px] text-[#0F2B5C] leading-tight line-clamp-1">{displayTitle}</p>
                             <p className="text-[10px] text-slate-600 font-bold mt-1 bg-white px-1.5 py-0.5 rounded border border-slate-200 w-fit">{safeStr(loc.category)}</p>
@@ -7861,7 +8809,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                    return (
                                    <div key={loc.id} className={`flex justify-between items-center p-2 rounded-lg border shadow-sm ${loc.isHidden ? 'bg-slate-100 border-slate-300 opacity-75' : 'bg-white border-slate-200'}`}>
                                       <div className="flex items-center gap-2 min-w-0">
-                                         <img src={loc.image} className="w-10 aspect-[16/10] object-cover rounded-md border border-slate-200 shrink-0" alt="loc"/>
+                                         {loc.image ? <img src={loc.image} loading="lazy" decoding="async" className="w-10 aspect-[16/10] object-cover rounded-md border border-slate-200 shrink-0" alt="loc"/> : <div className="w-10 aspect-[16/10] rounded-md border border-slate-200 bg-slate-100 shrink-0 flex items-center justify-center text-slate-300"><MapPin className="w-3 h-3"/></div>}
                                          <div className="min-w-0">
                                             <p className="text-[11.5px] font-black text-[#0F2B5C] line-clamp-1">
                                               {displayTitle}
@@ -7911,7 +8859,7 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
                                    return (
                                    <div key={loc.id} className={`flex justify-between items-center p-2 rounded-lg border shadow-sm ${loc.isHidden ? 'bg-slate-100 border-slate-300 opacity-75' : 'bg-white border-slate-200'}`}>
                                       <div className="flex items-center gap-2 min-w-0">
-                                         <img src={loc.image} className="w-10 aspect-[16/10] object-cover rounded-md border border-slate-200 shrink-0" alt="loc"/>
+                                         {loc.image ? <img src={loc.image} loading="lazy" decoding="async" className="w-10 aspect-[16/10] object-cover rounded-md border border-slate-200 shrink-0" alt="loc"/> : <div className="w-10 aspect-[16/10] rounded-md border border-slate-200 bg-slate-100 shrink-0 flex items-center justify-center text-slate-300"><MapPin className="w-3 h-3"/></div>}
                                          <div className="min-w-0">
                                             <p className="text-[11.5px] font-black text-[#0F2B5C] line-clamp-1">
                                               {displayTitle}
@@ -7955,7 +8903,11 @@ const LocationCard = ({ location, isFavorite, onToggleFavorite, onClick }) => {
       
       <div className="cursor-pointer flex flex-col h-full" onClick={onClick}>
          <div className="w-full aspect-[16/10] bg-slate-100 overflow-hidden relative shrink-0 border-b border-slate-100">
-            <img src={location.image} className="w-full h-full object-cover object-center group-hover:scale-105 transition duration-500" alt="img" />
+            {location.image ? (
+               <img src={location.image} loading="lazy" decoding="async" className="w-full h-full object-cover object-center group-hover:scale-105 transition duration-500" alt="img" />
+            ) : (
+               <div className="w-full h-full flex items-center justify-center bg-slate-100 text-slate-300"><MapPin className="w-8 h-8"/></div>
+            )}
          </div>
          <div className="p-3 flex flex-col justify-between flex-1 bg-white">
             <div>
