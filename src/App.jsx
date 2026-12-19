@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Home, MessageCircle, ShieldCheck, User, Bell, 
   Search, Plus, XCircle, Trash2, Edit3, 
@@ -1466,7 +1467,7 @@ button, a, [role="button"] {
   height: env(safe-area-inset-top, 0px);
   min-height: 12px;
   background-color: #ffffff;
-  z-index: 9999;
+  z-index: 45;
   pointer-events: none;
 }
 /* Keep TopHeader & ChatView header crisp with balanced spacing right below the status bar */
@@ -1502,7 +1503,7 @@ injectStyles();
 const ConfirmModal = ({ isOpen, title, message, onConfirm, onCancel }) => {
   if (!isOpen) return null;
   return (
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm px-4 animate-in fade-in duration-200 pointer-events-auto font-khmer">
+    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/55 px-4 animate-in fade-in duration-150 pointer-events-auto font-khmer">
       <div className="bg-white rounded-[20px] shadow-2xl p-6 w-full max-w-sm animate-in zoom-in-95 border border-slate-100">
         <div className="w-12 h-12 rounded-full bg-rose-50 flex items-center justify-center mb-4.5 mx-auto border border-rose-100">
           <ShieldAlert className="w-6 h-6 text-rose-500" />
@@ -3078,8 +3079,8 @@ useEffect(() => {
             }
           }
         } catch {}
+        showToast(`📩 ${safeStr(latest.title)}: ${safeStr(latest.msg)}`, 'info', 4500);
       }
-      showToast(`📩 ${safeStr(latest.title)}: ${safeStr(latest.msg)}`, 'info', 4500);
     }
   }, [myNotifications, isSoundMuted]);
 
@@ -3098,8 +3099,8 @@ useEffect(() => {
         const muted = isSoundMuted || localStorage.getItem('tp_sound_muted') === 'true';
         if (!muted) {
           playPingSound();
+          showToast(`🔔 ${safeStr(latest.userName)}: ${safeStr(latest.actionType)}${latest.targetTitle ? ' — ' + safeStr(latest.targetTitle) : ''}`, 'info', 4000);
         }
-        showToast(`🔔 ${safeStr(latest.userName)}: ${safeStr(latest.actionType)}${latest.targetTitle ? ' — ' + safeStr(latest.targetTitle) : ''}`, 'info', 4000);
       }
     }
   }, [activityLogs, isAdmin, isSoundMuted]);
@@ -3107,7 +3108,8 @@ useEffect(() => {
   // Update Messenger-style red badge on Home Screen icon (PWA App Badge + SW Badge + Favicon + Title)
   useEffect(() => {
     try {
-      const count = myNotifications.length;
+      const muted = isSoundMuted || localStorage.getItem('tp_sound_muted') === 'true';
+      const count = muted ? 0 : myNotifications.length;
       if ('setAppBadge' in navigator && typeof navigator.setAppBadge === 'function') {
         const p = count > 0 ? navigator.setAppBadge(count) : navigator.clearAppBadge();
         if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -3122,7 +3124,7 @@ useEffect(() => {
       }
       updateWebAppIconBadge(count, appLogo);
     } catch (e) {}
-  }, [myNotifications, appLogo, language]);
+  }, [myNotifications, appLogo, language, isSoundMuted]);
   const myChatId = isAdmin ? 'admin_ramit_fixed_uid' : (user?.uid || 'guest_uid');
   const myChatName = isAdmin ? 'ADMIN-PAGE' : profile?.username;
   const myChatAvatar = isAdmin ? (usersList.find(u => u.id === 'admin_ramit_fixed_uid')?.avatar || profile?.avatar || 'https://cdn-icons-png.flaticon.com/512/149/149071.png') : profile?.avatar;
@@ -4711,7 +4713,7 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                           </span>
                         )}
                      </button>
-                     {notificationsOpen && (
+                     {notificationsOpen && typeof document !== 'undefined' && createPortal(
                         <div className="fixed inset-0 z-[4000] flex items-center justify-center bg-slate-900/55 p-4 animate-in fade-in duration-150 pointer-events-auto font-khmer">
                           <div className="bg-white rounded-[24px] shadow-2xl w-full max-w-md max-h-[80vh] flex flex-col border border-slate-100 overflow-hidden animate-in zoom-in-95 duration-200 text-slate-800">
                             <div className="p-4 border-b border-slate-100 font-bold flex justify-between items-center bg-slate-50 shrink-0">
@@ -4759,7 +4761,8 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                                 </button>
                             </div>
                           </div>
-                        </div>
+                        </div>,
+                        document.body
                       )}
                  </div>
               </div>
@@ -4800,7 +4803,7 @@ const HomeView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite,
          if (!l) return false;
          
          // ✅ [ចំណុច 9 & 12] Smart Search ដើម — រក្សាទុកដូចដើម ១០០%
-         const rawSearch = searchQuery.toLowerCase().trim();
+         const rawSearch = safeStr(searchQuery).toLowerCase().trim();
          const cleanSearch = rawSearch.replace(/^(ឃុំ|ភូមិ|ស្រុក|សង្កាត់|ខេត្ត)\s*/, '');
          const searchTerms = cleanSearch.split(/\s+/).filter(Boolean);
          
@@ -4960,7 +4963,7 @@ const InfoView = ({ locations = [], searchQuery, favorites = {}, toggleFavorite,
         if (!l) return false;
         
         // ធ្វើឲ្យការស្វែងរកកាន់តែឆ្លាតវៃ (Smart Search): កាត់ពាក្យ "ឃុំ", "ភូមិ" ចេញ និងបំបែកពាក្យស្វែងរក
-        const rawSearch = searchQuery.toLowerCase().trim();
+        const rawSearch = safeStr(searchQuery).toLowerCase().trim();
         const cleanSearch = rawSearch.replace(/^(ឃុំ|ភូមិ|ស្រុក|សង្កាត់|ខេត្ត)\s*/, '');
         const searchTerms = cleanSearch.split(/\s+/).filter(Boolean);
         
@@ -5023,56 +5026,88 @@ return matchesLevel;
   const handleFindMyLocation = () => {
       if (onLogAction) onLogAction('action_map', 'ចុចរកទីតាំងខ្ញុំ', 'ស្វែងរកទីតាំង GPS ជិតខ្ញុំ');
       setIsLocating(true);
+
+      const applyNearestLocation = (lat, lng, accuracy = null, heading = null, speed = null) => {
+          const latitude = Number(lat);
+          const longitude = Number(lng);
+          if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || (latitude === 0 && longitude === 0)) {
+              setIsLocating(false);
+              showToast('មិនអាចកំណត់កូអរដោនេ GPS បានទេ។', 'error');
+              return;
+          }
+          if (onSaveGps) {
+              onSaveGps({ lat: latitude, lng: longitude, accuracy, heading, speed });
+          } else {
+              saveCachedGps({ lat: latitude, lng: longitude, accuracy });
+          }
+
+          // រកទីតាំងជិតបំផុតក្នុងប្រព័ន្ធដោយប្រើចម្ងាយពិត (គាំទ្រទាំងលេខ និងអក្សរ)
+          let nearestLoc = null;
+          let minDistance = Infinity;
+          (locations || []).forEach(loc => {
+              const lLat = Number(loc?.coords?.lat);
+              const lLng = Number(loc?.coords?.lng);
+              if (Number.isFinite(lLat) && Number.isFinite(lLng) && !(lLat === 0 && lLng === 0)) {
+                  const R = 6371;
+                  const dLat = (lLat - latitude) * Math.PI / 180;
+                  const dLon = (lLng - longitude) * Math.PI / 180;
+                  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                            Math.cos(latitude * Math.PI / 180) * Math.cos(lLat * Math.PI / 180) *
+                            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+                  const dist = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+                  if (dist < minDistance) {
+                      minDistance = dist;
+                      nearestLoc = loc;
+                  }
+              }
+          });
+
+          setIsLocating(false);
+          if (nearestLoc && (nearestLoc.commune || nearestLoc.village || nearestLoc.district)) {
+              const comm = safeStr(nearestLoc.commune).trim();
+              const vill = safeStr(nearestLoc.village).trim();
+              const distLabel = Number.isFinite(minDistance) ? ` (~${minDistance.toFixed(1)} km)` : '';
+              showToast(`📍 អ្នកកំពុងស្ថិតនៅ${comm ? ` ឃុំ: ${comm}` : ''}${vill ? ` ភូមិ: ${vill}` : ''}${distLabel}`, 'success', 5000);
+              if (nearestLoc.district === 'រតនមណ្ឌល') setActiveTab('រតនមណ្ឌល');
+              else setActiveTab('ស្រុកផ្សេងៗ');
+              setActiveFilter('ទាំងអស់');
+              if (setSearchQuery) {
+                  // បង្ហាញគ្រប់សេវាកម្មជុំវិញក្នុងឃុំ (ពេទ្យ ប៉ូលិស សាលា ភូមិ)
+                  setSearchQuery(comm || vill || safeStr(nearestLoc.district).trim());
+              }
+          } else {
+              showToast('មិនអាចកំណត់ទីតាំងភូមិ/ឃុំបានទេ ដោយសារខ្វះទិន្នន័យ GPS ក្នុងប្រព័ន្ធ។', 'error');
+          }
+      };
+
+      const useFallbackOrError = (err) => {
+          if (err && err.code === 1) {
+              setIsLocating(false);
+              try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
+              showToast('សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Location ឧបករណ៍របស់អ្នកជាមុនសិន', 'error');
+              return;
+          }
+          // សាកល្បងម្ដងទៀតដោយ Balanced Accuracy (សម្រាប់ពេលនៅក្នុងផ្ទះ/អគារ)
+          navigator.geolocation.getCurrentPosition(
+              (pos) => applyNearestLocation(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, pos.coords.heading, pos.coords.speed),
+              () => {
+                  const cached = (gpsCoords && Number.isFinite(Number(gpsCoords.lat)) && Number.isFinite(Number(gpsCoords.lng))) ? gpsCoords : readCachedGps();
+                  if (cached) {
+                      applyNearestLocation(cached.lat, cached.lng, cached.accuracy);
+                  } else {
+                      setIsLocating(false);
+                      showToast('មិនអាចចាប់សញ្ញា GPS បានទេ សូមសាកល្បងម្ដងទៀត។', 'error');
+                  }
+              },
+              { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
+          );
+      };
+
       if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition(
-              (pos) => {
-                  setIsLocating(false);
-                  const { latitude, longitude } = pos.coords;
-                  if (onSaveGps) {
-                      onSaveGps({ lat: latitude, lng: longitude, accuracy: pos.coords.accuracy, heading: pos.coords.heading, speed: pos.coords.speed });
-                  } else {
-                      saveCachedGps({ lat: latitude, lng: longitude, accuracy: pos.coords.accuracy });
-                  }
-                  
-                  // ប្រព័ន្ធវិភាគរកទីតាំងជិតបំផុត ដើម្បីកំណត់ឃុំ/ភូមិ
-                  let nearestLoc = null;
-                  let minDistance = Infinity;
-
-                  (locations || []).forEach(loc => {
-                      if (loc.coords && loc.coords.lat && loc.coords.lng) {
-                          const dist = calculateDistance(latitude, longitude, loc.coords.lat, loc.coords.lng);
-                          if (dist < minDistance) {
-                              minDistance = dist;
-                              nearestLoc = loc;
-                          }
-                      }
-                  });
-
-                  if (nearestLoc && nearestLoc.commune) {
-                      showToast(`📍 អ្នកកំពុងស្ថិតនៅ ឃុំ: ${nearestLoc.commune} ${nearestLoc.village ? `ភូមិ: ${nearestLoc.village}` : ''}`, 'success', 5000);
-                      
-                      // ប្តូរ Tab និងទាញ (Filter) ទិន្នន័យនៅតំបន់នោះមកបង្ហាញដោយស្វ័យប្រវត្តិ
-                      if (nearestLoc.district === 'រតនមណ្ឌល') setActiveTab('រតនមណ្ឌល');
-                      else setActiveTab('ស្រុកផ្សេងៗ');
-                      
-                      // លុប Filter ចាស់ចោល ដើម្បីបង្ហាញគ្រប់ទីតាំង (ពេទ្យ ប៉ូលិស សាលា) ទាំងអស់នៅក្នុងភូមិនោះ
-                      setActiveFilter('ទាំងអស់');
-                      
-                      if (setSearchQuery) {
-                          setSearchQuery(nearestLoc.village ? `${nearestLoc.village}` : `${nearestLoc.commune}`);
-                      }
-                  } else {
-                      showToast('មិនអាចកំណត់ទីតាំងភូមិ/ឃុំបានទេ ដោយសារខ្វះទិន្នន័យ GPS ក្នុងប្រព័ន្ធ។', 'error');
-                  }
-              },
-              (err) => {
-                  setIsLocating(false);
-                  if (err && err.code === 1) {
-                      try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
-                  }
-                  showToast('សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Location ឧបករណ៍របស់អ្នកជាមុនសិន', 'error');
-              },
-              { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
+              (pos) => applyNearestLocation(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, pos.coords.heading, pos.coords.speed),
+              useFallbackOrError,
+              { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
           );
       } else {
           setIsLocating(false);
@@ -5474,7 +5509,7 @@ const TelegramVoiceBubble = ({ audioUrl, durationSec = 10, durationStr = '0:10',
 const ImageModal = ({ imageUrl, onClose }) => {
   if (!imageUrl) return null;
   return (
-    <div className="fixed inset-0 z-[3000] bg-black/95 backdrop-blur-md flex justify-center items-center p-0">
+    <div className="fixed inset-0 z-[3000] bg-black/95 flex justify-center items-center p-0">
       <div className="absolute top-[60px] right-5 z-20">
         <button onClick={onClose} className="text-white bg-white/20 p-2.5 rounded-full shadow-lg active:scale-95 transition-transform backdrop-blur-md border border-white/30">
           <X className="w-6 h-6" />
@@ -6707,8 +6742,14 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
       </div>
 
       {showAdminLogin && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 animate-in fade-in bg-slate-900/70 backdrop-blur-md">
-           <div className="relative w-full max-w-sm mx-auto bg-white rounded-2xl p-6 shadow-2xl border border-slate-100 text-center animate-in zoom-in-95">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center p-4 animate-in fade-in bg-slate-900/60">
+           <form
+             onSubmit={(e) => {
+               e.preventDefault();
+               if (!isLoginLoading && lockoutTime <= 0) handleAdminLogin();
+             }}
+             className="relative w-full max-w-sm mx-auto bg-white rounded-2xl p-6 shadow-2xl border border-slate-100 text-center animate-in zoom-in-95"
+           >
               <div className="w-12 h-12 bg-gradient-to-tr from-[#0F2B5C] to-slate-900 text-white rounded-xl flex items-center justify-center mx-auto mb-4">
                  <ShieldCheck className="w-6 h-6 text-[#38BDF8]"/>
               </div>
@@ -6719,8 +6760,15 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
               <div className="mb-4">
                  <input 
                    type="password" 
+                   autoFocus
                    value={pwdInput} 
                    onChange={e=>setPwdInput(e.target.value)} 
+                   onKeyDown={(e) => {
+                     if (e.key === 'Enter' && !isLoginLoading && lockoutTime <= 0) {
+                       e.preventDefault();
+                       handleAdminLogin();
+                     }
+                   }}
                    placeholder="លេខសម្ងាត់..." 
                    disabled={lockoutTime > 0}
                    className="w-full bg-slate-50 px-3 py-3 rounded-xl outline-none font-bold border border-slate-200 text-[14px] text-slate-800 disabled:opacity-50 text-center"
@@ -6728,12 +6776,12 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
               </div>
               
               <div className="flex gap-2">
-                <button onClick={() => { setShowAdminLogin(false); setPwdInput(''); }} className="flex-1 bg-slate-100 text-slate-600 py-3 rounded-xl font-bold text-[11px] border border-slate-200">បោះបង់</button>
-                <button onClick={handleAdminLogin} disabled={isLoginLoading || lockoutTime > 0} className="flex-1 btn-gradient py-3 rounded-xl font-bold text-[11px] flex items-center justify-center disabled:opacity-70">
+                <button type="button" onClick={() => { setShowAdminLogin(false); setPwdInput(''); }} className="flex-1 bg-slate-100 text-slate-600 py-3 rounded-xl font-bold text-[11px] border border-slate-200">បោះបង់</button>
+                <button type="submit" disabled={isLoginLoading || lockoutTime > 0} className="flex-1 btn-gradient py-3 rounded-xl font-bold text-[11px] flex items-center justify-center disabled:opacity-70">
                    {isLoginLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : (lockoutTime > 0 ? 'ផ្អាក...' : 'ចូលគណនី')}
                 </button>
               </div>
-           </div>
+           </form>
         </div>
       )}
     </div>
@@ -9766,7 +9814,7 @@ const LocationDetailModal = ({ location, onClose, favorites = {}, toggleFavorite
   const theme = getCategoryTheme(location.category);
 
   return (
-    <div className="fixed inset-0 z-[1500] bg-slate-900/70 backdrop-blur-md flex items-center justify-center px-3.5 pt-[calc(env(safe-area-inset-top,0px)+14px)] pb-[calc(env(safe-area-inset-bottom,0px)+14px)] pointer-events-auto font-khmer">
+    <div className="fixed inset-0 z-[1500] bg-slate-900/60 flex items-center justify-center px-3.5 pt-[calc(env(safe-area-inset-top,0px)+14px)] pb-[calc(env(safe-area-inset-bottom,0px)+14px)] pointer-events-auto font-khmer">
        <div className="bg-white w-full max-w-lg rounded-[20px] overflow-hidden shadow-2xl flex flex-col max-h-[82dvh] border border-slate-200 animate-in zoom-in-95 duration-300">
           <div className="relative w-full aspect-[16/10] bg-slate-100 shrink-0">
              <img src={location.image} className="w-full h-full object-cover object-center" alt="loc"/>
