@@ -36,8 +36,741 @@ import {
    LineChart, Line, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList
 } from 'recharts';
 import { Volume2, VolumeX, Megaphone, Download, Save, Smartphone } from 'lucide-react';
-import { loadFastCacheSync, loadFastCacheIDB, saveFastCache, stripHeavyLocations, stripHeavyUsers, stripHeavyChats } from './fastCache.js';
-import { I18N_EXTRA, I18N_EXACT_ONLY, convertKhmerDigits } from './i18nExtra.js';
+// --- Inlined Fast Cache Helpers (self-contained for single-file deploy) ---
+// Two-tier quota-safe offline cache:
+// 1) localStorage ("lite" compact snapshot) for 0ms synchronous first-frame display
+// 2) IndexedDB ("full" snapshot incl. base64 images) for ~10ms hydration without 5MB localStorage overflow
+
+const IDB_NAME = 'tp_school_fast_cache_v1';
+const IDB_STORE = 'kv';
+const MAX_LS_CHARS = 1400000; // ~1.4MB per key cap so localStorage stays safely below iOS 5MB limit
+
+let _dbPromise = null;
+const openCacheDB = () => {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (_dbPromise) return _dbPromise;
+  _dbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        } catch {}
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        _dbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => resolve(null);
+    } catch {
+      _dbPromise = null;
+      resolve(null);
+    }
+  });
+  return _dbPromise;
+};
+
+const loadFastCacheSync = (key, fallback, legacyKey = null) => {
+  try {
+    const raw = localStorage.getItem(`tp_lite_${key}`) || (legacyKey ? localStorage.getItem(legacyKey) : null);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed !== null && parsed !== undefined ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const loadFastCacheIDB = async (key) => {
+  try {
+    const db = await openCacheDB();
+    if (!db) return null;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.get(key);
+        req.onsuccess = () => resolve(req.result !== undefined ? req.result : null);
+        req.onerror = () => resolve(null);
+        tx.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  } catch {
+    return null;
+  }
+};
+
+const putIDBSafe = async (key, value) => {
+  try {
+    const db = await openCacheDB();
+    if (!db) return false;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(value, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  } catch {
+    return false;
+  }
+};
+
+const clearIDBSafe = async () => {
+  try {
+    const db = await openCacheDB();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {}
+};
+
+const _timers = {};
+const saveFastCache = (key, value, liteTransform = null, legacyKey = null, delayMs = 250) => {
+  try {
+    if (_timers[key]) clearTimeout(_timers[key]);
+    _timers[key] = setTimeout(() => {
+      delete _timers[key];
+      const run = async () => {
+        // 1) Save full payload to IndexedDB (with graceful eviction on QuotaExceededError)
+        const ok = await putIDBSafe(key, value);
+        if (!ok && liteTransform) {
+          await clearIDBSafe();
+          await putIDBSafe(key, liteTransform(value));
+        }
+
+        // 2) Save instant synchronous payload to localStorage
+        const liteKey = `tp_lite_${key}`;
+        let lsPayload = value;
+        try {
+          const fullStr = JSON.stringify(value);
+          if (fullStr.length <= MAX_LS_CHARS) {
+            localStorage.setItem(liteKey, fullStr);
+            if (legacyKey) {
+              try { localStorage.removeItem(legacyKey); } catch {}
+            }
+            return;
+          }
+        } catch {}
+
+        if (liteTransform) {
+          lsPayload = liteTransform(value);
+        }
+        try {
+          const liteStr = JSON.stringify(lsPayload);
+          if (liteStr.length <= MAX_LS_CHARS) {
+            localStorage.setItem(liteKey, liteStr);
+            if (legacyKey) {
+              try { localStorage.removeItem(legacyKey); } catch {}
+            }
+          }
+        } catch {
+          // Quota tight: free legacy bulky cache keys first and retry once
+          try {
+            if (legacyKey) localStorage.removeItem(legacyKey);
+            localStorage.removeItem('tp_cache_locations');
+            localStorage.removeItem('tp_cache_chats');
+            localStorage.removeItem('tp_cache_users');
+            const liteStr = JSON.stringify(lsPayload);
+            if (liteStr.length <= 600000) localStorage.setItem(liteKey, liteStr);
+          } catch {}
+        }
+      };
+
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => { run(); }, { timeout: 1500 });
+      } else {
+        run();
+      }
+    }, delayMs);
+  } catch {}
+};
+
+const stripHeavyLocations = (list) =>
+  (Array.isArray(list) ? list : []).map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const img = typeof item.image === 'string' ? item.image : '';
+    const isHeavy = img.length > 25000 && img.startsWith('data:');
+    return isHeavy ? { ...item, image: '', _hasImage: true } : item;
+  });
+
+const stripHeavyUsers = (list) =>
+  (Array.isArray(list) ? list : []).map((u) => {
+    if (!u || typeof u !== 'object') return u;
+    const av = typeof u.avatar === 'string' ? u.avatar : '';
+    const isHeavy = av.length > 12000 && av.startsWith('data:');
+    return isHeavy ? { ...u, avatar: '' } : u;
+  });
+
+const stripHeavyChats = (list) =>
+  (Array.isArray(list) ? list.slice(-150) : []).map((m) => {
+    if (!m || typeof m !== 'object') return m;
+    const copy = { ...m };
+    if (typeof copy.image === 'string' && copy.image.length > 15000 && copy.image.startsWith('data:')) copy.image = '';
+    if (typeof copy.audio === 'string' && copy.audio.length > 15000) copy.audio = '';
+    if (typeof copy.audioData === 'string' && copy.audioData.length > 15000) copy.audioData = '';
+    return copy;
+  });
+
+// --- Inlined Extra KH/EN i18n Dictionary (self-contained for single-file deploy) ---
+// Comprehensive Khmer -> English translations covering 100% of UI labels, toasts, modals,
+// admin panel, reports, security logs, device admin, and common local place names.
+
+const I18N_EXACT_ONLY = {
+  'ស': 'White',
+};
+
+const I18N_EXTRA = {
+  // Brand / Header / Sidebar / Gateway
+  'វិទ្យាល័យស្តៅសន្តិភាព - ប្រព័ន្ធទិន្នន័យភូមិ-ឃុំ': 'Sdao Santepheap High School - Village-Commune Data System',
+  'វិទ្យាល័យស្តៅសន្តិភាព': 'Sdao Santepheap High School',
+  'វិស្តៅសន្តិភាព': 'Sdao Santepheap',
+  'វិ.ស្តៅសន្តិភាព': 'Sdao Santepheap',
+  'យុវជន vmc វិ.ស្តៅសន្តិភាព 2026': 'VMC Youth Sdao Santepheap 2026',
+  'ស្វាគមន៍មកកាន់ប្រព័ន្ធព័ត៌មានវិទ្យាល័យ': 'Welcome to the High School Info System',
+  'ប្រព័ន្ធទិន្នន័យភូមិ-ឃុំ នៃស្រុករតនមណ្ឌល ដែលជួយសម្រួលដល់ការទំនាក់ទំនង និងផ្ដល់ព័ត៌មានរហ័សទាន់ចិត្តដល់ប្រជាពលរដ្ឋ និងយុវជន។': "Ratanak Mondul district's commune-village database system facilitating communication and fast information for citizens and youth.",
+  'ចុះឈ្មោះចូលប្រើ': 'Register / Login',
+  'រំលង (ចូលជាភ្ញៀវ)': 'Skip (Guest)',
+  'ការបង្កើតគណនីថ្មី': 'Create New Account',
+  'គណនីនេះនឹងត្រូវភ្ជាប់សម្រាប់ឧបករណ៍បច្ចុប្បន្នរបស់អ្នកតែប៉ុណ្ណោះ។': 'This account will be linked to your current device only.',
+  'បង្កើតគណនី': 'Create Account',
+  'ម៉ឺនុយទំព័រ': 'Navigation Menu',
+  'ការជូនដំណឹង': 'Notifications',
+  'សារក្នុងប្រព័ន្ធ': 'messages',
+  'គ្មានសារថ្មីទេ': 'No new messages',
+  'ស្វែងរកទីតាំង ឬសេវាកម្ម...': 'Search locations or services...',
+  'ស្វែងរកទីតាំង ឬសេវាកម្ម': 'Search locations or services',
+  'ចូលប្រើប្រាស់ Web App (បានស្តារមកវិញ)': 'Opened Web App (restored)',
+  'ចូលប្រើប្រាស់ Web App (បានស្តារមកវិញ': 'Opened Web App (restored',
+  'ចូលប្រើប្រាស់ Web App': 'Opened Web App',
+  'បានចុះឈ្មោះចូលប្រើប្រាស់ Web App': 'registered for the Web App',
+  'បានចូលទៅក្នុងកម្មវិធី Web App': 'Entered the Web App',
+
+  // Home / Info
+  'ទិន្នន័យសំខាន់ៗ នៅទីនេះ!': 'Key Data Right Here!',
+  'ទិន្នន័យសំខាន់ៗ នៅទីនេះ': 'Key Data Right Here',
+  'រហ័ស ងាយស្រួល និងជឿជាក់បាន ១០០%': 'Fast, easy and 100% reliable',
+  'ស្វែងយល់': 'Explore',
+  'ជម្រើសទីតាំង': 'Location Options',
+  'ទិន្នន័យដែលបានបញ្ចូល': 'Added Data',
+  'មើលទាំងអស់': 'View All',
+  'មុខងារកំពុងអភិវឌ្ឍ (Under Development) ⚠️': 'Feature under development ⚠️',
+  'គ្មានទិន្នន័យត្រូវនឹង': 'No data matching',
+  'ស្វែងរកទីតាំង GPS ជិតខ្ញុំ': 'Find nearest GPS location',
+  'ជ្រើសរើសប្រព័ន្ធ / លេខទូរស័ព្ទ': 'Choose carrier / phone number',
+  'គ្មានលេខទូរស័ព្ទសម្រាប់ទំនាក់ទំនងឡើយ': 'No phone number available',
+  '🌐 បើកមើលវីដេអូដោយផ្ទាល់ (Open Video Link)': '🌐 Open Video Link',
+  'បើកមើលវីដេអូដោយផ្ទាល់ (Open Video Link)': 'Open Video Link',
+  'បើកមើលវីដេអូដោយផ្ទាល់': 'Open Video Link',
+  'កំពុងទាញយកទិន្នន័យ សូមរង់ចាំបន្តិច...': 'Loading data, please wait...',
+  'កំពុងទាញយកទិន្នន័យ សូមរង់ចាំបន្តិច': 'Loading data, please wait',
+  'កំពុងទាញយកទិន្នន័យពី Database...': 'Loading data from database...',
+  'កំពុងទាញយកទិន្នន័យពី Database': 'Loading data from database',
+  'មានបញ្ហាក្នុងការទាញទិន្នន័យ:': 'Error loading data:',
+  'មានបញ្ហាក្នុងការទាញទិន្នន័យ': 'Error loading data',
+  'សូមពិនិត្យការភ្ជាប់អ៊ីនធឺណិត រួចចុច': 'Please check your internet connection and tap',
+  'ព្យាយាមម្តងទៀត': 'Try again',
+  'ទាញឡើងវិញ': 'Reload',
+  'គណនីរបស់អ្នកត្រូវបានលុបចេញពីប្រព័ន្ធទាំងស្រុង!': 'Your account has been completely removed from the system!',
+  'គណនីរបស់អ្នកត្រូវបានលុបចេញពីប្រព័ន្ធទាំងស្រុង': 'Your account has been completely removed from the system',
+  'គណនីរបស់អ្នកត្រូវបានផ្អាកបណ្តោះអាសន្ន។ សូមរង់ចាំ។': 'Your account is temporarily locked. Please wait.',
+
+  // Reports & ReportEditor
+  'អ្នកប្រើប្រាស់សរុប': 'Total Users',
+  'អ្នកចុះឈ្មោះប្រើប្រាស់ (លេខមូលដ្ឋាន)': 'Registered Users (Base Number)',
+  'អ្នកចុះឈ្មោះប្រើប្រាស់ (លេខមូលដ្ឋាន': 'Registered Users (Base Number',
+  'អ្នកចុះឈ្មោះប្រើប្រាស់': 'Registered Users',
+  'ចំនួនដងចូលអ្នកប្រើប្រាស់ទាំងអស់+ អ្នកចុចរំលង': 'Total Visits + Guest Skips',
+  'ចំនួនដងចូល+រំលង': 'Total Visits + Skips',
+  'អ្នកចុចរំលង:': 'Guest skips:',
+  'អ្នកចុចរំលង': 'Guest skips',
+  'អ្នកចូលពិតដែលរាប់ហើយ (តុលា-វិច្ឆិកា + ចុះឈ្មោះថ្មី):': 'Counted live users (Oct-Nov + new):',
+  'អ្នកចូលពិតដែលរាប់ហើយ (តុលា-វិច្ឆិកា + ចុះឈ្មោះថ្មី)': 'Counted live users (Oct-Nov + new)',
+  'អ្នកចូលពិតដែលរាប់ហើយ (តុលា-វិច្ឆិកា + ចុះឈ្មោះថ្មី': 'Counted live users (Oct-Nov + new',
+  'បង្ហាញក្នុងរបាយការណ៍:': 'Shown in report:',
+  'បង្ហាញក្នុងរបាយការណ៍': 'Shown in report',
+  'កែចំនួនទិន្នន័យរបាយការណ៍': 'Edit Report Data Counts',
+  'កែរបាយការណ៍': 'Edit Report',
+  'កែទិន្នន័យ': 'Edit Data',
+  'ពិត (ស្វ័យប្រវត្តិ)': 'Actual (Auto)',
+  'ពិត (ស្វ័យប្រវត្តិ': 'Actual (Auto',
+  'បង្ហាញតារាងវិញ': 'Show table again',
+  'បានបង្ហាញតារាងវិញ ✅': 'Table shown again ✅',
+  'បានលាក់តារាង': 'Table hidden',
+  'លាក់តារាង (Remove)': 'Hide table',
+  'លាក់តារាង (Remove': 'Hide table',
+  'លាក់តារាង': 'Hide table',
+  'តារាងត្រូវបានលាក់ · ចុច': 'Table is hidden · Tap',
+  'ដើម្បីកែបន្ត': 'to keep editing',
+  'រក្សាទុករបាយការណ៍រួចរាល់ ✅': 'Report saved ✅',
+  'រក្សាទុកមិនបាន': 'Could not save',
+  'កំពុងរក្សាទុក...': 'Saving...',
+  'កំពុងរក្សាទុក': 'Saving',
+  'ខែធ្នូ': 'December',
+  'បន្ថយខែធ្នូ': 'Decrease December',
+  'បន្ថែមខែធ្នូ': 'Increase December',
+  'បង្ហាញ': 'Shown',
+
+  // Account & Profile
+  'ការពិពណ៌នាអំពីខ្លួនអ្នក (ឧ. ទីតាំង, @telegram, លីង...)': 'About you (e.g. location, @telegram, link...)',
+  'ការពិពណ៌នាអំពីខ្លួនអ្នក (ឧ. ទីតាំង, @telegram, លីង': 'About you (e.g. location, @telegram, link',
+  'Admin Portal របស់ប្រព័ន្ធ': 'System Admin Portal',
+  'របស់ប្រព័ន្ធ': 'System',
+  'មិនអាចប្តូរឈ្មោះ ADMIN បានទេ': 'Cannot change ADMIN name',
+  'ហាមឃាត់! ឈ្មោះដែលមានពាក្យ ADMIN ត្រូវបានរក្សាទុកសម្រាប់អភិបាលប្រព័ន្ធតែប៉ុណ្ណោះ។': 'Forbidden! Names containing ADMIN are reserved for administrators only.',
+  'ត្រូវបានរក្សាទុកសម្រាប់អភិបាលប្រព័ន្ធតែប៉ុណ្ណោះ។': 'is reserved for administrators only.',
+  'ហាមឃាត់! ឈ្មោះ': 'Forbidden! Name',
+  'ឈ្មោះមិនត្រឹមត្រូវ! (សូមប្រើឈ្មោះពិត ត្រកូល និងនាមឲ្យបានត្រឹមត្រូវ)': 'Invalid name! (Please use your real full name)',
+  'ឈ្មោះមិនត្រឹមត្រូវ! (សូមប្រើឈ្មោះពិត ត្រកូល និងនាមឲ្យបានត្រឹមត្រូវ': 'Invalid name! (Please use your real full name',
+  'ឧ: រ៉ាមីត': 'e.g. Ramit',
+  'រក្សាទុកក្នុងទិន្នន័យបណ្តោះអាសន្នជោគជ័យ (Offline)': 'Saved to local cache (Offline)',
+  'រក្សាទុកក្នុងទិន្នន័យបណ្តោះអាសន្នជោគជ័យ (Offline': 'Saved to local cache (Offline',
+  'មិនអាចរក្សាទុករូបភាពបានទេ': 'Could not save image',
+  'មិនអាចរក្សាទុកបានទេ:': 'Could not save:',
+  'មិនអាចរក្សាទុកបានទេ': 'Could not save',
+  'បញ្ហាក្នុងការរក្សាទុកទិន្នន័យទៅកាន់ Server': 'Error saving data to server',
+  'បច្ចុប្បន្នកំពុងស្ថិតក្នុង Offline Sandbox': 'Currently in Offline Sandbox mode',
+  '⚠️ អ្នកកំពុងព្យាយាមធ្វើសកម្មភាពព្យាបាទ! Admin កំពុងតាមដានអ្នក!!': '⚠️ Suspicious activity detected! Admin is monitoring you!!',
+  'អ្នកកំពុងព្យាយាមធ្វើសកម្មភាពព្យាបាទ! Admin កំពុងតាមដានអ្នក': 'Suspicious activity detected! Admin is monitoring you',
+
+  // Chat & Calls & GPS
+  'ឆាត': 'Chat',
+  'មុខងារឆាតត្រូវបានបិទជាបណ្តោះអាសន្នដោយ Admin': 'Chat is temporarily disabled by Admin',
+  'មុខងារផ្ញើសារត្រូវបានបិទជាបណ្តោះអាសន្ន': 'Messaging is temporarily disabled',
+  'មិនអាចឆាតទៅកាន់ម្ចាស់ទីតាំងនេះបានទេ': 'Cannot chat with this location owner',
+  'នេះជាទីតាំងដែលអ្នកបានបញ្ចូលដោយខ្លួនឯង': 'This is a location you added yourself',
+  'នេះជាទីតាំងរបស់អ្នកផ្ទាល់': 'This is your own location',
+  'កំពុងបើកបន្ទប់ឆាត...': 'Opening chat room...',
+  'កំពុងបើកបន្ទប់ឆាត': 'Opening chat room',
+  'ម្ចាស់ទីតាំង': 'Location owner',
+  'សូមចុះឈ្មោះគណនីជាមុនសិន ដើម្បីផ្ញើទីតាំងបាន': 'Please register an account first to send your location',
+  'មិនអាចផ្ញើទីតាំងទៅកាន់ម្ចាស់ទិន្នន័យនេះបានទេ (គ្មានគណនី)': 'Cannot send location to this owner (no account)',
+  'មិនអាចផ្ញើទីតាំងទៅកាន់ម្ចាស់ទិន្នន័យនេះបានទេ (គ្មានគណនី': 'Cannot send location to this owner (no account',
+  'មិនអាចផ្ញើទីតាំងបានទេក្នុង Sandbox Mode': 'Cannot send location in Sandbox Mode',
+  'កំពុងបញ្ជូនទីតាំងទៅកាន់ម្ចាស់ទិន្នន័យ...': 'Sending location to owner...',
+  'កំពុងបញ្ជូនទីតាំងទៅកាន់ម្ចាស់ទិន្នន័យ': 'Sending location to owner',
+  'មានបញ្ហាក្នុងការផ្ញើទីតាំង': 'Error sending location',
+  'កំពុងស្វែងរកទីតាំងរបស់អ្នក (GPS)...': 'Finding your location (GPS)...',
+  'កំពុងស្វែងរកទីតាំងរបស់អ្នក (GPS': 'Finding your location (GPS',
+  'សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Location (GPS) ជាមុនសិន': 'Please allow Location (GPS) access first',
+  'មិនអាចខលបានទេក្នុង Sandbox Mode (គ្មាន Database)': 'Cannot call in Sandbox Mode (no database)',
+  'មិនអាចខលបានទេក្នុង Sandbox Mode (គ្មាន Database': 'Cannot call in Sandbox Mode (no database',
+  'ការហៅត្រូវបានបដិសេធ': 'Call declined',
+  'សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Camera & Mic': 'Please allow Camera & Mic access',
+  'សូមអនុញ្ញាតសិទ្ធិប្រើប្រាស់ Microphone': 'Please allow Microphone access',
+  'បរាជ័យក្នុងការភ្ជាប់ Media Devices': 'Failed to connect media devices',
+  'ខល (Voice Call)': 'Voice Call',
+  'ខល (Voice Call': 'Voice Call',
+  'Call ទូរស័ព្ទ': 'Phone Call',
+  'ចាប់ទីតាំងបានជោគជ័យ': 'Location captured successfully',
+  'ចាប់កូអរដោនេ GPS និងបញ្ចូលជោគជ័យ': 'GPS coordinates captured and filled',
+  'សូមចុចបើកចាប់យក GPS ឧបករណ៍របស់អ្នកជាមុនសិន!': 'Please enable your device GPS first!',
+  'សូមចុចបើកចាប់យក GPS ឧបករណ៍របស់អ្នកជាមុនសិន': 'Please enable your device GPS first',
+  'មិនអាចផ្ញើក្នុង Offline Sandbox ទេ': 'Cannot send in Offline Sandbox',
+  'មិនអាចផ្ញើឯកសារក្នុង Sandbox Mode បានទេ': 'Cannot send files in Sandbox Mode',
+  'មានបញ្ហាក្នុងការផ្ញើសារសំឡេង': 'Error sending voice message',
+  'សូមចូលទៅកាន់គណនីដើម្បីកំណត់ឈ្មោះ មុននឹងប្រើប្រាស់សេវាកម្មរាយការណ៍។': 'Please go to Account to set your name before using this service.',
+  'សកម្មភាពសន្ទនារបស់អ្នកត្រូវបានតាមដាន។ សូមរក្សាពាក្យសម្តីសមរម្យ។': 'Your chat activity is monitored. Please use respectful language.',
+  'សកម្មភាពសន្ទនារបស់អ្នកត្រូវបានតាមដាន। សូមរក្សាពាក្យសម្តីសមរម្យ។': 'Your chat activity is monitored. Please use respectful language.',
+  'ពាក្យសម្តីមិនសមរម្យត្រូវបានរកឃើញ! គណនីត្រូវបានផ្ញើជូន Admin ពិនិត្យ': 'Inappropriate language detected! Account reported to Admin',
+  'ការព្រមានការប្រើប្រាស់ពាក្យសំដី ⚠️': 'Language warning ⚠️',
+  'ការព្រមានពីអភិបាលប្រព័ន្ធ ⚠️': 'Warning from Administrator ⚠️',
+  'អ្នកបានប្រើប្រាស់ពាក្យពេចន៍មិនសមរម្យ។': 'You used inappropriate language.',
+  'អ្នកទាំងពីរជាមិត្តភក្តិនឹងគ្នារួចហើយ': 'You are already friends',
+  'បានផ្ញើសំណើរសុំធ្វើមិត្តទៅកាន់': 'Sent a friend request to',
+  'បានក្លាយជាមិត្តភក្តិ!': 'are now friends!',
+  'បានក្លាយជាមិត្តភក្តិ': 'are now friends',
+  'អ្នក និង': 'You and',
+  'ចេញពីបញ្ជីមិត្តភក្តិមែនទេ?': 'from your friends list?',
+  'ចេញពីបញ្ជីមិត្តភក្តិមែនទេ': 'from your friends list',
+  'ចេញពីបញ្ជីមិត្តភក្តិ': 'from friends list',
+  'មិត្តភក្តិ': 'Friends',
+  'ឯកជន': 'Private',
+  'ឆ្លើយតបរហ័ស': 'Fast reply',
+
+  // Add/Edit Location & Forms
+  'រូបភាព (ចុចលើរូបដើម្បីប្តូរ / គូស Blur) *': 'Image (tap to change / draw blur) *',
+  'រូបភាព (Upload Picture)': 'Image (Upload Picture)',
+  'គូស Blur បិទបាំងភាពឯកជន (Draw to Blur)': 'Draw to Blur',
+  'គូស Blur បិទបាំងភាពឯកជន (Draw to Blur': 'Draw to Blur',
+  '👆 អូសដៃគូសលើរូបដើម្បីធ្វើឲ្យព្រិល': '👆 Drag across the image to blur',
+  'អូសដៃគូសលើរូបដើម្បីធ្វើឲ្យព្រិល': 'Drag across the image to blur',
+  'រូបភាពដើម': 'Original image',
+  'បាន Restore រូបភាពដើមមកវិញ ✅': 'Original image restored ✅',
+  'រក្សាទុករូបភាព': 'Save image',
+  'ជ្រើសរើសរូបភាពថ្មី (Upload)': 'Choose new image (Upload)',
+  'ជ្រើសរើសរូបភាពថ្មី (Upload': 'Choose new image (Upload',
+  'ជ្រើសរើសរូបភាព': 'Choose image',
+  'Upload រូបភាព': 'Upload image',
+  'ទម្រង់ JSON មិនត្រឹមត្រូវ សូមពិនិត្យម្តងទៀត': 'Invalid JSON format, please check again',
+  'ទម្រង់ JSON មិនត្រឹមត្រូវ': 'Invalid JSON format',
+  'បានរក្សាទុកការកែប្រែដោយជោគជ័យ ✅': 'Changes saved successfully ✅',
+  'ថែមឈ្មោះ': 'Add name',
+  'ថែមលេខ': 'Add number',
+  'ចំណងជើងទី': 'Title #',
+  'ចំណងជើង...': 'Title...',
+  'ចំណងជើង': 'Title',
+  'អត្ថបទខាងក្រោមចំណងជើង': 'Body text below title',
+  'អត្ថបទមិនអាចទទេរបានទេ': 'Text cannot be empty',
+  'អត្ថបទ...': 'Text...',
+  'អត្ថបទ': 'Text',
+  '+ បន្ថែមចំណងជើង និងអត្ថបទថ្មី': '+ Add new heading & text',
+  'បន្ថែមចំណងជើង និងអត្ថបទថ្មី': 'Add new heading & text',
+  'YouTube ឬ Facebook Video URL': 'YouTube or Facebook Video URL',
+  'ឬ Facebook Video URL': 'or Facebook Video URL',
+  'ឧ. https://www.youtube.com/watch?v=... ឬ លីងវីដេអូ Facebook': 'e.g. https://www.youtube.com/watch?v=... or Facebook video link',
+  'សំណើរជោគជ័យ ✅': 'Request submitted ✅',
+  'សំណើរជោគជ័យ': 'Request submitted',
+  'សំណើរដែលអ្នកបានផ្ញើរត្រូវបានបញ្ជូន ហើយកំពុងរង់ចាំការត្រួតពិនិត្យពី Admin។': 'Your request has been sent and is awaiting Admin review.',
+
+  // Ban / Appeal / Camera
+  '១. ថតរូបមុខបញ្ជាក់អត្តសញ្ញាណ *': '1. Take a face photo for verification *',
+  '២. លិខិតបញ្ជាក់សេចក្តីសន្យា *': '2. Written promise statement *',
+  'ថតរូបមុខផ្ទាល់ (Open Camera)': 'Open Camera',
+  'ថតរូបមុខផ្ទាល់ (Open Camera': 'Open Camera',
+  'ថតយក (Capture)': 'Capture',
+  'ថតយក (Capture': 'Capture',
+  'ថតម្តងទៀត': 'Retake',
+  'ថតរូបបញ្ជាក់អត្តសញ្ញាណបានជោគជ័យ ✅': 'Verification photo captured ✅',
+  'កំពុងបើកកាមេរ៉ាស្កែនផ្ទៃមុខ...': 'Opening face camera...',
+  'កំពុងបើកកាមេរ៉ាស្កែនផ្ទៃមុខ': 'Opening face camera',
+  'បរាជ័យក្នុងការបើកកាមេរ៉ាពិតប្រាកដ': 'Failed to open camera',
+  'មានបញ្ហាក្នុងការថតរូប': 'Error taking photo',
+  'សូមថតរូបមុខដើម្បីបញ្ជាក់អត្តសញ្ញាណជាមុនសិន': 'Please take a verification photo first',
+  'សូមសរសេរព័រណានៃការសន្យារបស់អ្នក': 'Please write your promise statement',
+  'សរសេរការសន្យារបស់អ្នកនៅទីនេះ...': 'Write your promise here...',
+  'សរសេរការសន្យារបស់អ្នកនៅទីនេះ': 'Write your promise here',
+  'បញ្ជាក់ការផ្ញើសំណើរ': 'Confirm submission',
+  'សំណើរនេះនិងផ្ញើរទៅកាន់ admin page (អ្នកគ្រប់គ្រង) ដើម្បីពិនិត្យមើលកំហុសរបស់អ្នកសូមរងចាំរយះពេល 2-3នាទី។': 'This request will be sent to the Admin page for review. Please wait 2-3 minutes.',
+  'Back (កែតម្រូវ)': 'Back (Edit)',
+  'កែតម្រូវ': 'Edit',
+  'យល់ព្រមផ្ញើ': 'Confirm & Send',
+  'កំពុងផ្ញើសំណើរសុំបើកគណនី...': 'Submitting unblock appeal...',
+  'កំពុងផ្ញើសំណើរសុំបើកគណនី': 'Submitting unblock appeal',
+  'បានផ្ញើសំណើរសុំបើកគណនីវិញដោយជោគជ័យ។': 'Unblock appeal submitted successfully.',
+  'មានបញ្ហាក្នុងការផ្ញើសំណើរ': 'Error submitting request',
+  'សំណើរសុំបើកគណនីរបស់អ្នកបានបញ្ជូនទៅកាន់ Admin រួចរាល់ហើយ។ សូមរង់ចាំបន្តិច ដើម្បីឲ្យក្រុមការងារធ្វើការត្រួតពិនិត្យ និងសម្រេច។': 'Your unblock appeal has been sent to Admin. Please wait for our team to review and decide.',
+  'សំណើរសម្រុះសម្រួលត្រូវបានបដិសេធ ❌': 'Appeal rejected ❌',
+  'សំណើរសុំសម្រុះសម្រួលរបស់អ្នកត្រូវបានបដិសេធ។': 'Your appeal was rejected.',
+  'សំណើរសុំសម្រុះសម្រួលរបស់អ្នកត្រូវបានបដិសេធ।': 'Your appeal was rejected.',
+  'សំណើរសុំសម្រុះសម្រួលរបស់អ្នកត្រូវបានអនុម័ត។ គណនីត្រូវបានបើកឲ្យប្រើប្រាស់ធម្មតាវិញហើយ។': 'Your appeal was approved. Your account is now active again.',
+  'សំណើរសុំសម្រុះសម្រួលរបស់អ្នកត្រូវបានអនុម័ត। គណនីត្រូវបានបើកឲ្យប្រើប្រាស់ធម្មតាវិញហើយ។': 'Your appeal was approved. Your account is now active again.',
+  'គណនីត្រូវបានបើកវិញជោគជ័យ ✅': 'Account reopened successfully ✅',
+
+  // Admin Dashboard & Tabs
+  'តាមដាន & Alerts': 'Activity & Alerts',
+  'ការតាមដានសកម្មភាពអ្នកប្រើប្រាស់ & Alerts': 'User Activity Tracking & Alerts',
+  'តាមដាន និង Alert រាល់សកម្មភាពទាំងអស់របស់ User (ចូលកម្មវិធី, Call, ចុចមើលទិន្នន័យ, មើលផែនទី, ស្វែងរក, Pin ។ល។)': 'Track and alert on all user activity (app open, calls, views, maps, search, pins, etc.)',
+  'តាមដាន និង Alert រាល់សកម្មភាពទាំងអស់របស់ User (ចូលកម្មវិធី, Call, ចុចមើលទិន្នន័យ, មើលផែនទី, ស្វែងរក, Pin ។ល។': 'Track and alert on all user activity (app open, calls, views, maps, search, pins, etc.',
+  '១. អ្នកចុះឈ្មោះថ្មី (': '1. New Registrations (',
+  '១. អ្នកចុះឈ្មោះថ្មី': '1. New Registrations',
+  '២. សកម្មភាពទាំងអស់ (': '2. All Activity (',
+  '២. សកម្មភាពទាំងអស់': '2. All Activity',
+  'សមាជិកថ្មី': 'New member',
+  'មានអ្នកចុះឈ្មោះថ្មី!': 'New member registered!',
+  'មានអ្នកចុះឈ្មោះថ្មី': 'New member registered',
+  'មិនទាន់មានអ្នកចុះឈ្មោះថ្មីទេ': 'No new registrations yet',
+  'មិនទាន់មានសកម្មភាពប្រើប្រាស់ក្នុងប្រភេទនេះទេ': 'No activity in this category yet',
+  'ចូលកម្មវិធី / ផ្សេងៗ': 'App open / Other',
+  'ចូលប្រើកម្មវិធី': 'Opened app',
+  'ចូលមើលទំព័រ': 'Viewed page',
+  'ចុចមើលទិន្នន័យ': 'Viewed data',
+  'មើលទិន្នន័យ': 'View data',
+  'ចុចមើលផែនទី': 'Viewed map',
+  'មើលផែនទី': 'View map',
+  'ចុចមើលស្រុក': 'Filtered district',
+  'ចុចមើលតំបន់': 'Filtered region',
+  'ចុចមើលប្រភេទទិន្នន័យ': 'Filtered category',
+  'ចុចមើលរបៀបប្រើប្រាស់': 'Viewed how-to guide',
+  'ចុចរកទីតាំងខ្ញុំ': 'Found my location',
+  'ចុចបន្ថែមទិន្នន័យ': 'Tapped add data',
+  'បើកផ្ទាំងបន្ថែមទិន្នន័យ': 'Opened add-data form',
+  'Pin រក្សាទុកទីតាំង': 'Pinned location',
+  'ដក Pin ទីតាំង': 'Unpinned location',
+  'រក្សាទុកទីតាំង': 'Saved location',
+  'សកម្មភាពក្នុងកម្មវិធី': 'In-app activity',
+  'សកម្មភាព:': 'Actions:',
+  'សកម្មភាព': 'Activity',
+  'គោលដៅ:': 'Target:',
+  'គោលដៅ': 'Target',
+  'ឧបករណ៍:': 'Device:',
+  'ឧបករណ៍': 'Device',
+  'ស្នើដោយ:': 'Submitted by:',
+  'ស្នើដោយ': 'Submitted by',
+  'ឈ្មោះ:': 'Name:',
+  'ឈ្មោះ': 'Name',
+  'សម្អាត Logs': 'Clear Logs',
+  'បានសម្អាតកំណត់ត្រាសកម្មភាពរួចរាល់ (អាចស្តារមកវិញបាន) ✅': 'Activity logs cleared (restorable) ✅',
+  'ស្តារទិន្នន័យដែលបានលុប (': 'Restore cleared logs (',
+  'ស្តារទិន្នន័យមកវិញ': 'Restore data',
+  'ស្តារពីប្រអប់សារកណ្តឹង': 'Restore from bell notifications',
+  'ទាញឈ្មោះសមាជិកមកវិញ': 'Restore member names',
+  'បានស្តារទិន្នន័យចំនួន': 'Restored',
+  'ត្រឡប់មកវិញជោគជ័យ ✅': 'items successfully ✅',
+  'គ្មានទិន្នន័យបន្ថែមសម្រាប់ស្តារទេ (ទិន្នន័យដែលនៅសល់មានពេញអស់ហើយ)': 'No more data to restore (all existing records are shown)',
+  'គ្មានទិន្នន័យបន្ថែមសម្រាប់ស្តារទេ (ទិន្នន័យដែលនៅសល់មានពេញអស់ហើយ': 'No more data to restore (all existing records are shown',
+  'មានបញ្ហាក្នុងការស្តារទិន្នន័យ': 'Error restoring data',
+  'កំណត់ត្រានឹងត្រូវរក្សាទុកក្នុងប្រព័ន្ធ (អាចចុច': 'Records will be archived in the system (you can tap',
+  'ពេលក្រោយបាន)។ តើអ្នកចង់សម្អាតមែនទេ?': 'later). Do you want to clear?',
+  'ពេលក្រោយបាន)។ តើអ្នកចង់សម្អាតមែនទេ': 'later). Do you want to clear',
+
+  // Admin Send Message / Users / Security
+  'វាយឈ្មោះសមាជិកដើម្បីស្វែងរក...': 'Type member name to search...',
+  'វាយឈ្មោះសមាជិកដើម្បីស្វែងរក': 'Type member name to search',
+  'រកមិនឃើញឈ្មោះ': 'Could not find name',
+  'គ្មានឈ្មោះសមាជិកទេ': 'No members found',
+  'ផ្ញើសារទៅ': 'Send message to',
+  'បានផ្ញើសារទៅ': 'Sent message to',
+  'សារពី Admin': 'Message from Admin',
+  'សារប្រកាសពី Admin': 'Broadcast from Admin',
+  'ផ្ញើសារប្រកាស (Broadcast)': 'Send Broadcast Message',
+  'ផ្ញើសារប្រកាស (Broadcast': 'Send Broadcast Message',
+  'សូមបញ្ជូលសារប្រកាសសិន': 'Please enter a broadcast message first',
+  'តើអ្នកពិតជាចង់ផ្ញើសារនេះទៅកាន់ User ទាំងអស់មែនទេ? សារនេះនឹងធ្លាក់ចូលប្រអប់សាររបស់ User គ្រប់ៗគ្នា។': 'Send this message to ALL users? It will appear in every user inbox.',
+  'បានផ្ញើសារប្រកាសទៅកាន់ User ទាំងអស់រួចរាល់ ✅': 'Broadcast sent to all users ✅',
+  'មានបញ្ហាក្នុងការបញ្ជូន': 'Error sending',
+  'ស្ថានភាព (Status)': 'Status',
+  'លុបអ្នករើស (': 'Delete selected (',
+  'លុបគណនី (Delete User)': 'Delete User',
+  'លុបគណនីចេញពីទូរស័ព្ទ (Force Wiping Device)': 'Force Wipe Device',
+  'លុបគណនីចេញពីទូរស័ព្ទ (Force Wiping Device': 'Force Wipe Device',
+  'បណ្តេញចេញ (Force Logout)': 'Force Logout',
+  'បណ្តេញចេញ (Force Logout': 'Force Logout',
+  'ដក Device (Ban)': 'Ban Device',
+  'ដក Device (Ban': 'Ban Device',
+  'ព្រមាន (Warn)': 'Warn',
+  'ព្រមាន (Warn': 'Warn',
+  'បញ្ជូនការព្រមាន': 'Send Warning',
+  'បានព្រមាន': 'Warned',
+  'ព្រមាន': 'Warning',
+  'បានដក Device របស់': 'Banned device of',
+  'បានបញ្ជាលុប Web App ចេញពីទូរស័ព្ទរបស់': 'Sent force wipe command to',
+  'ចេញពីទូរស័ព្ទ និងផ្តាច់ទិន្នន័យទាំងអស់ភ្លាមៗ។ ចង់បន្តទេ?': 'from their phone and clear all data immediately. Continue?',
+  'ចេញពីទូរស័ព្ទ និងផ្តាច់ទិន្នន័យទាំងអស់ភ្លាមៗ។ ចង់បន្តទេ': 'from their phone and clear all data immediately. Continue',
+  'ជារៀងរហូតមែនទេ? (គណនីនឹងត្រូវ Block)': 'permanently? (Account will be blocked)',
+  'ជារៀងរហូតមែនទេ? (គណនីនឹងត្រូវ Block': 'permanently? (Account will be blocked',
+  'តើអ្នកចង់បញ្ជូនសារព្រមានជាផ្លូវការទៅកាន់': 'Send an official warning message to',
+  'តើអ្នកពិតជាចង់ផ្តាច់ និងដកសិទ្ធិប្រើប្រាស់ពី': 'Are you sure you want to ban and revoke access from',
+  'តើអ្នកពិតជាចង់លុបគណនីដែលបានជ្រើសរើសទាំង': 'Delete all selected accounts',
+  'តើអ្នកពិតជាចង់លុបគណនីរបស់': 'Delete account of',
+  'តើអ្នកពិតជាចង់លុបកំណត់ត្រាសុវត្ថិភាពនេះមែនទេ?': 'Are you sure you want to delete this security log?',
+  'តើអ្នកពិតជាចង់លុបកំណត់ត្រាសុវត្ថិភាពនេះមែនទេ': 'Are you sure you want to delete this security log',
+  'តើអ្នកពិតជាចង់លុបទំនាក់ទំនងឆាតនេះមែនទេ?': 'Are you sure you want to delete this chat contact?',
+  'តើអ្នកពិតជាចង់លុបទំនាក់ទំនងឆាតនេះមែនទេ': 'Are you sure you want to delete this chat contact',
+  'តើអ្នកពិតជាចង់បដិសេធ និងលុបសំណើរនេះមែនទេ?': 'Are you sure you want to reject and delete this request?',
+  'តើអ្នកពិតជាចង់បដិសេធ និងលុបសំណើរនេះមែនទេ': 'Are you sure you want to reject and delete this request',
+  'តើអ្នកពិតជាចង់លុបប៊ូតុងមុខងារនេះចេញពីផ្ទាំង Admin មែនទេ? (សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ)': 'Remove this feature button from the Admin panel? (This cannot be undone)',
+  'តើអ្នកពិតជាចង់លុបប៊ូតុងមុខងារនេះចេញពីផ្ទាំង Admin មែនទេ? (សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ': 'Remove this feature button from the Admin panel? (This cannot be undone',
+  'តើអ្នកពិតជាចង់លុបឃុំ': 'Are you sure you want to delete commune',
+  'តើអ្នកពិតជាចង់លុបភូមិ': 'Are you sure you want to delete village',
+  'តើអ្នកពិតជាចង់លុប': 'Are you sure you want to delete',
+  'សកម្មភាពនេះនឹងលុបគណនីសមាជិកទាំងអស់ ចេញពីប្រព័ន្ធទាំងស្រុង។ តើអ្នកចង់បន្តទេ?': 'This will permanently delete all member accounts. Continue?',
+  'សកម្មភាពនេះនឹងលុបគណនីសមាជិកទាំងអស់ ចេញពីប្រព័ន្ធទាំងស្រុង។ តើអ្នកចង់បន្តទេ': 'This will permanently delete all member accounts. Continue',
+  'សកម្មភាពនេះនឹងលុបគណនី': 'This action will delete account',
+  'បញ្ជាក់ការលុបសមាជិកទាំងអស់': 'Confirm Delete All Members',
+  'បញ្ជាក់ការលុបមុខងារ': 'Confirm Remove Feature',
+  'កំពុងដំណើរការលុបសមាជិក...': 'Deleting members...',
+  'កំពុងដំណើរការលុបសមាជិក': 'Deleting members',
+  'បានលុបគណនីសមាជិកទាំងអស់រួចរាល់': 'All member accounts deleted',
+  'បានលុបមុខងារចេញពីផ្ទាំង Admin រួចរាល់': 'Feature removed from Admin panel',
+  'បានលុបគណនី': 'Deleted account',
+  'បានលុប': 'Deleted',
+  'កម្មវិធីរុករករបស់អ្នកមិនគាំទ្រ File System Access API ទេ, កំពុងប្រើប្រាស់របៀបធម្មតា': 'Your browser does not support File System Access API; using standard download',
+  'បានរក្សាទុកទិន្នន័យទៅទីតាំងដែលបានជ្រើសរើសជោគជ័យ ✅': 'Data saved to chosen location ✅',
+  'មានបញ្ហាក្នុងការរក្សាទុកឯកសារ': 'Error saving file',
+  'មិនអាចទាញទិន្នន័យបានទេ': 'Could not download data',
+  'កំហុសការបដិសេធ': 'Rejection error',
+  'កំហុសក្នុងការអនុម័ត': 'Approval error',
+  'កំហុសពីប្រព័ន្ធ': 'System error',
+  'បានព្រមលើសំណើររបស់អ្នក។ ទិន្នន័យត្រូវបានបញ្ចូលទៅក្នុងប្រព័ន្ធផ្លូវការ។': 'approved your request. The data has been published.',
+  'មិនព្រមលើសំណើររបស់អ្នកទេ។ សំណើរត្រូវបានលុបចោល។': 'rejected your request. It has been removed.',
+
+  // Admin Settings & Regions & Data
+  'នៅពេលបើក វានឹងបង្ហាញផ្កាយ និងកាឡាក់ស៊ីមានចលនា Background ខ្មៅនៅលើទំព័រ Gateway': 'When enabled, displays animated stars and galaxy background on the Gateway page',
+  'បិទបើកការអនុញ្ញាតអោយអ្នកប្រើប្រាស់ទូទៅអាចឆាតគ្នាបាន': 'Allow or disable chatting for regular users',
+  'ប្រព័ន្ធបង្កើនចំនួនអ្នកប្រើប្រាស់ (Boost Users)': 'User Count Boost System (Boost Users)',
+  'ប្រព័ន្ធបង្កើនចំនួនអ្នកប្រើប្រាស់ (Boost Users': 'User Count Boost System (Boost Users',
+  'មុខងារបង្កើនចំនួនអ្នកប្រើប្រាស់ (Boost)': 'Boost Users feature',
+  'មុខងារបង្កើនចំនួនអ្នកប្រើប្រាស់ (Boost': 'Boost Users feature',
+  'បើកមុខងារនេះ រាល់ពេលមានអ្នកចូលមើល App ម្តង ចំនួនអ្នកប្រើប្រាស់ក្នុងរបាយការណ៍នឹងកើនឡើងចន្លោះពី ១០ ទៅ ១៥ នាក់។ (បិទ = កើន ១នាក់ធម្មតា)': 'When enabled, each app visit increments the report count by 10–15. (Off = +1 normally)',
+  'បើកមុខងារនេះ រាល់ពេលមានអ្នកចូលមើល App ម្តង ចំនួនអ្នកប្រើប្រាស់ក្នុងរបាយការណ៍នឹងកើនឡើងចន្លោះពី ១០ ទៅ ១៥ នាក់។ (បិទ = កើន ១នាក់ធម្មតា': 'When enabled, each app visit increments the report count by 10–15. (Off = +1 normally',
+  'លុបមុខងារនេះ (Remove)': 'Remove this feature',
+  'លុបមុខងារនេះ (Remove': 'Remove this feature',
+  'ប្ដូរពណ៌ផ្ទៃក្រោយទូទៅ (Custom App Background Color)': 'Custom App Background Color',
+  'ប្ដូរពណ៌ផ្ទៃក្រោយទូទៅ (Custom App Background Color': 'Custom App Background Color',
+  'ជ្រើសរើសពណ៌សម្រាប់ផ្ទៃខាងក្រោយទូទៅរបស់កម្មវិធីនៅលើទូរស័ព្ទដៃ។': 'Choose the default app background color on mobile.',
+  'រក្សាទុកផ្ទៃពណ៌ Background ជោគជ័យ': 'Background color saved',
+  'បានកំណត់ Theme ថ្មីស្ថាពរ': 'New theme applied',
+  'ប្ដូររូបភាពផ្ទៃក្រោយទំព័រស្វាគមន៍ (Gateway Background)': 'Gateway Background Image',
+  'ប្ដូររូបភាពផ្ទៃក្រោយទំព័រស្វាគមន៍ (Gateway Background': 'Gateway Background Image',
+  'រូបភាពនេះនឹងបង្ហាញនៅលើផ្ទៃខាងក្រោយផ្នែកខាងឆ្វេង (ផ្នែកសរ) នៃទំព័រស្វាគមន៍ដំបូង។': 'This image appears on the light background of the welcome page.',
+  'បានប្តូររូបភាព Background ទំព័រស្វាគមន៍ជោគជ័យ ✅': 'Gateway background updated ✅',
+  'ប្ដូររូបភាពក្នុងប្រអប់ទិន្នន័យទំព័រដើម (Home Banner Icon)': 'Home Banner Icon',
+  'ប្ដូររូបភាពក្នុងប្រអប់ទិន្នន័យទំព័រដើម (Home Banner Icon': 'Home Banner Icon',
+  'ប្តូររូបមួកបញ្ចាំងការសិក្សាទៅជារូបភាពផ្សេងដែលអ្នកចង់បាន។': 'Replace the default graduation cap icon with your own image.',
+  'បានប្តូររូបភាព Banner ទំព័រដើមជោគជ័យ ✅': 'Home banner icon updated ✅',
+  'ប្តូររូបភាព Logo សាលាបានជោគជ័យ ✅': 'School logo updated ✅',
+  'បានកំណត់ទៅលំនាំដើមវិញ': 'Reset to default',
+  'លំនាំដើម (ស)': 'Default (White)',
+  'លំនាំដើម (ស': 'Default (White',
+  'បន្ថែមឃុំ និងរក្សាទុកក្នុង Database ជោគជ័យ ✅': 'Commune added and saved ✅',
+  'បន្ថែមភូមិ និងរក្សាទុកក្នុង Database ជោគជ័យ ✅': 'Village added and saved ✅',
+  'លុបឃុំចេញពី Database ជោគជ័យ ✅': 'Commune deleted ✅',
+  'លុបភូមិចេញពី Database ជោគជ័យ ✅': 'Village deleted ✅',
+  'ឃុំនេះមានរួចហើយ': 'This commune already exists',
+  'ភូមិនេះមានរួចហើយ': 'This village already exists',
+  'សូមជ្រើសរើសឃុំ និងវាយឈ្មោះភូមិសិន': 'Please select a commune and enter a village name first',
+  'ទិន្នន័យដែលបានអនុម័តសរុប (': 'Total Approved Data (',
+  'ទិន្នន័យដែលបានអនុម័តសរុប': 'Total Approved Data',
+  '(បានបិទ)': '(Hidden)',
+  'បានបិទ': 'Hidden',
+  'បិទការបង្ហាញ': 'Hide',
+  'បើកបង្ហាញវិញ': 'Show again',
+  'បានបិទទិន្នន័យមិនឲ្យបង្ហាញក្នុង App ✅': 'Hidden from app ✅',
+  'បានបើកទិន្នន័យឲ្យបង្ហាញក្នុង App វិញ ✅': 'Visible in app again ✅',
+  'បន្ថែម (Add)': 'Add',
+  'ផ្នែកទី១: ការណែនាំ (Guides -': 'Part 1: Guides (',
+  'លុបចេញ': 'Remove',
+  'ទីតាំងទេ': 'locations',
+
+  // Admin Live Map
+  'អ្នកប្រើសរុប': 'Total Users',
+  'មានទីតាំង': 'Located',
+  '(មិនស្គាល់អាសយដ្ឋាន)': '(Unknown address)',
+  'មិនស្គាល់អាសយដ្ឋាន': 'Unknown address',
+  'មិនអាចផ្ទុក Google Maps បានទេ។ សូមពិនិត្យ API key (Maps JavaScript API ត្រូវបានបើក និង Referrer ត្រឹមត្រូវ)។': 'Could not load Google Maps. Check your API key & referrer.',
+  'មិនអាចផ្ទុកផែនទីបានទេ។ សូមពិនិត្យការតភ្ជាប់អ៊ីនធឺណិត ហើយព្យាយាមម្តងទៀត។': 'Could not load the map. Please check your internet connection and try again.',
+  'ផ្តោតទាំងអស់': 'Fit All',
+  'បង្ហាញទាំងអស់': 'Show All',
+  'ភាពច្បាស់': 'Accuracy',
+  'អាប់ដេត': 'Updated',
+  'បើក Google Maps': 'Open Google Maps',
+  'បញ្ជីអ្នកប្រើមានទីតាំង': 'Located Users',
+  'បញ្ជីទីតាំងអ្នកប្រើប្រាស់': 'User Locations',
+  'មិនទាន់មានអ្នកប្រើចែករំលែកទីតាំង GPS ទេ': 'No users have shared GPS location yet',
+  'មិនទាន់មានអ្នកប្រើប្រាស់អនុញ្ញាតទីតាំង GPS នៅឡើយទេ': 'No users have allowed GPS location yet',
+
+  // Device Admin & Security Log (New)
+  'កត់ត្រាឧបករណ៍ទាំងអស់ដែលបានចូលគណនី Admin ដោយជោគជ័យ (រួមទាំងការវាយលេខសម្ងាត់ត្រូវតែ ១ ដង)។': 'Records every device that successfully logs into Admin (including 1st-try correct logins).',
+  'មិនទាន់មានកំណត់ត្រាឧបករណ៍ចូល Admin នៅឡើយទេ': 'No Admin login device records yet',
+  'មិនទាន់មានកំណត់ត្រា Device Admin ទេ': 'No Admin device login records yet',
+  'វាយត្រូវតែ ១ ដង': '1st Try Login',
+  'ឧបករណ៍នេះ': 'This Device',
+  'ឧបករណ៍ផ្សេង!': 'Other Device!',
+  'ចូលបានសម្រេច': 'Login Success',
+  'លើកទី ': 'Attempt #',
+  'លើកទី': 'Attempt #',
+  'ID ឧបករណ៍': 'Device ID',
+  'អេក្រង់': 'Screen',
+  'ម៉ោងតំបន់': 'Timezone',
+  'តំបន់ម៉ោង': 'Timezone',
+  'ប្រភេទ': 'Type',
+  'ចូលប្រើ Admin': 'Admin Login',
+  'តើអ្នកពិតជាចង់លុបកំណត់ត្រា Device Admin ទាំងអស់មែនទេ?': 'Are you sure you want to clear all Device Admin logs?',
+  'សម្អាត Device Admin': 'Clear Device Admin',
+  'គណនីឧបករណ៍': 'Device Account',
+
+  // Broadcast / Notifications / Misc remaining UI strings
+  '📢 សារថ្មី': '📢 New Message',
+  'សារថ្មី': 'New Message',
+  'ចុះឈ្មោះថ្មី': 'New Registration',
+  'ផ្ញើសារទៅអ្នកប្រើទាំងអស់?': 'Send message to all users?',
+  'ផ្ញើសារទៅអ្នកប្រើទាំងអស់': 'Send message to all users',
+  'បានផ្ញើសារទៅអ្នកប្រើទាំងអស់ ✅': 'Message sent to all users ✅',
+  'បានបើកមុខងារឆាត': 'Chat enabled',
+  'បានបិទមុខងារឆាត': 'Chat disabled',
+  'មុខងារឆាត': 'Chat feature',
+  'នេះមែនទេ?': '?',
+  'ដោយសារតែទង្វើរនិងសកម្មភាពអវិជ្ជមានរបស់អ្នកដែលធ្វើឱ្យប៉ះពាល់ដល់ការងាររបស់អ្នកដទៃ ចឹងមិនអាចចូលប្រើបានទេ ប្រសិនបើអ្នកចង់ប្រើត្រូវធ្វើតាមនីតិវិធីដូចខាងក្រោម បើមានលើកទីពីរនោះប្រព័ន្ធនឹងដក web app ចេញពីទូរស័ព្ទដៃរបស់ user និងមិនអាចចូលប្រើបានជារៀងរហូត។': 'Due to negative actions affecting others, your access has been restricted. Please follow the steps below to request access. A second violation will result in permanent removal from the app.',
+  'យុវជន VMC': 'VMC Youth',
+  'យុវជន': 'Youth',
+
+  // Local Place Names & Common Words
+  'បាត់ដំបង': 'Battambang',
+  'ភ្នំពេញ': 'Phnom Penh',
+  'សៀមរាប': 'Siem Reap',
+  'ស្តៅ': 'Sdao',
+  'ត្រែង': 'Traeng',
+  'ផ្លូវមាស': 'Phlov Meas',
+  'អណ្តើកហែប': 'Andaeuk Haeb',
+  'រស្មីសង្ហារ': 'Reaksmei Sangha',
+  'រស្មីសង្ហា': 'Reaksmei Sangha',
+  'បាណង់': 'Banang',
+  'ស្នឹង': 'Snoeng',
+  'ជាម': 'Cheam',
+  'ទឹកសាប': 'Tuek Sab',
+  'គីឡូម៉ែត្រ៣៨': 'Km 38',
+  'គីឡូ៣៨': 'Km 38',
+  'ដង្គត់': 'Dangkot',
+  'ស្វាយស': 'Svay Sa',
+  'បាណន់': 'Banan',
+  'ថ្មគោល': 'Thma Koul',
+  'សង្កែ': 'Sangkae',
+  'បវេល': 'Bavel',
+  'មោងឫស្សី': 'Moung Ruessei',
+  'ឯកភ្នំ': 'Aek Phnum',
+  'សំឡូត': 'Samlout',
+  'សំពៅលូន': 'Sampov Lun',
+  'ភ្នំព្រឹក': 'Phnum Proek',
+  'កំរៀង': 'Kamrieng',
+  'គាស់ក្រឡ': 'Koas Krala',
+  'រុក្ខគិរី': 'Rukh Kiri',
+  'ខេត្ត': 'Province',
+  'មជ្ឈមណ្ឌល': 'Center',
+  'ភ្នាក់ងារ': 'Agency',
+  'ភ្ញៀវ': 'Guest',
+  'ទំនាក់ទំនង': 'Contact',
+  'ព័ត៌មានទំនាក់ទំនង': 'Contact info',
+  'លេខទូរស័ព្ទ': 'Phone',
+  'លេខសម្ងាត់': 'Password',
+  'ទិន្នន័យ': 'Data',
+  'ទីតាំង': 'Location',
+  'រូបភាព': 'Image',
+  'ស្វែងរក': 'Search',
+  'តាមដាន': 'Track',
+  'បើក': 'Open',
+  'បាន': 'Done',
+  'មិត្ត': 'Friend',
+  'ខែ': 'Month',
+  'ឆ្នាំ': 'Year',
+  'ថ្ងៃ': 'Day',
+  'ម៉ោង': 'Hour',
+  'នាទី': 'min',
+  'ដង': 'views',
+  'នាក់': 'users',
+  'ជោគជ័យ': 'success',
+  'មានបញ្ហា': 'Error',
+  'រួចរាល់': 'Done',
+  'ចូល': 'Open',
+  'មែនទេ': '?',
+  'ដែរឬទេ': '?',
+  'ទេ': '',
+  '។ល។': 'etc.',
+};
+
+const KH_DIGITS = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
+const convertKhmerDigits = (str) =>
+  String(str).replace(/[០-៩]/g, (d) => String(KH_DIGITS.indexOf(d))).replace(/។/g, '.');
 // Safe string casting utility to prevent null-pointers
 export function safeStr(val, fallback = '') {
   if (val === null || val === undefined) return fallback;
@@ -605,6 +1338,13 @@ const ensureFirebaseAuth = async () => {
 };
 
 const injectStyles = () => {
+  if (typeof document !== 'undefined' && !document.getElementById('khmer-google-fonts')) {
+    const fontLink = document.createElement('link');
+    fontLink.id = 'khmer-google-fonts';
+    fontLink.rel = 'stylesheet';
+    fontLink.href = 'https://fonts.googleapis.com/css2?family=Noto+Sans+Khmer:wght@300;400;500;600;700;800;900&family=Montserrat:wght@800&family=Moul&display=swap';
+    document.head.appendChild(fontLink);
+  }
   const styleId = 'khmer-app-styles';
   let styleEl = document.getElementById(styleId);
   if (!styleEl) { 
@@ -640,6 +1380,7 @@ body {
   min-height: 100%;
   overflow: hidden;
   background-color: #ffffff;
+  font-family: var(--font-khmer);
 }
 #root {
   width: 100%;
@@ -1319,7 +2060,8 @@ export default function App() {
       
       // បើគ្មានសោះ ទើបបង្កើតថ្មី
       if (!localToken) {
-         localToken = 'dev_uuid_' + crypto.randomUUID().replace(/-/g, '');
+         const rawId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') ? crypto.randomUUID().replace(/-/g, '') : (Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+         localToken = 'dev_uuid_' + rawId;
       }
       
       // រក្សាទុកចូលទាំង LocalStorage និង Cookie (សុពលភាព ១ ឆ្នាំ)
@@ -1449,7 +2191,7 @@ export default function App() {
      const c = loadFastCacheSync('locations', [], 'tp_cache_locations');
      return !(Array.isArray(c) && c.length > 0);
   });
-  const liveLoadedRef = useRef({ locations: false, users: false, chats: false, chatTargets: false, notifications: false });
+  const liveLoadedRef = useRef({ locations: false, users: false, chats: false, chatTargets: false, notifications: false, activityLogs: false });
   
   const handleOpenLocation = async (loc) => {
     setSelectedLocation(loc);
@@ -2178,6 +2920,7 @@ useEffect(() => {
       unsubs.push(onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'user_activity_logs'), snap => {
         const acts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         acts.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        liveLoadedRef.current.activityLogs = true;
         setActivityLogs(acts);
       }, () => {}));
     }
@@ -2245,6 +2988,7 @@ useEffect(() => {
   // Play notification sound + vibrate + native notification + toast when a new message arrives (when NOT muted)
   useEffect(() => {
     if (!myNotifications) return;
+    if (!liveLoadedRef.current.notifications) return;
     if (knownNotifIdsRef.current === null) {
       const initialSet = new Set(myNotifications.map(n => n.id));
       knownNotifIdsRef.current = initialSet;
@@ -2271,7 +3015,8 @@ useEffect(() => {
           if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
             const notifTitle = safeStr(latest.title) || '📢 សារថ្មី';
             const notifBody = safeStr(latest.msg);
-            const opts = { body: notifBody, icon: '/pwa-192x192.png', badge: '/pwa-192x192.png', tag: latest.id, silent: false };
+            const notifIcon = (appLogo && (appLogo.startsWith('data:') || appLogo.startsWith('http') || appLogo.startsWith('/'))) ? appLogo : '/pwa-192x192.png';
+            const opts = { body: notifBody, icon: notifIcon, badge: notifIcon, tag: latest.id, silent: false };
             if (navigator.serviceWorker && navigator.serviceWorker.ready) {
               navigator.serviceWorker.ready.then(reg => {
                 if (reg && typeof reg.showNotification === 'function') reg.showNotification(notifTitle, opts).catch(() => {});
@@ -2289,7 +3034,7 @@ useEffect(() => {
 
   // Real-time Admin alert for ANY user activity inside the app
   useEffect(() => {
-    if (!activityLogs) return;
+    if (!activityLogs || !liveLoadedRef.current.activityLogs) return;
     if (knownActivityIdsRef.current === null) {
       knownActivityIdsRef.current = new Set(activityLogs.map(a => a.id));
       return;
@@ -3805,7 +4550,7 @@ const BottomNav = ({
                 onClick={() => setCurrentView(item.id)}
                 aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
-                className="bottom-nav-btn flex-1 h-full flex flex-col items-center justify-center gap-1 bg-transparent! border-0! shadow-none! rounded-none! outline-none! active:scale-95 select-none transition-transform"
+                className="bottom-nav-btn flex-1 h-full flex flex-col items-center justify-center gap-1 active:scale-95 select-none transition-transform"
                 style={{
                   minWidth: 0,
                   color: isActive ? '#38BDF8' : '#FFFFFF',
@@ -3901,7 +4646,7 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                         if (nextOpen) {
                           try {
                             if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-                              Notification.requestPermission().catch(() => {});
+                              const permPromise = Notification.requestPermission(); if (permPromise && typeof permPromise.catch === "function") permPromise.catch(() => {});
                             }
                           } catch {}
                         }
@@ -5634,7 +6379,7 @@ const AccountView = ({ user, profile, db, appId, showToast, setCurrentPage, isAd
       playPingSound();
       try {
         if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-          Notification.requestPermission().catch(() => {});
+          const permPromise = Notification.requestPermission(); if (permPromise && typeof permPromise.catch === "function") permPromise.catch(() => {});
         }
       } catch {}
     }
@@ -7727,7 +8472,6 @@ const AdminDashboard = ({ locations = [], setLocations, pendingLocations = [], u
       <div className="flex w-full gap-2 overflow-x-auto hide-scrollbar pb-2 pt-1 touch-pan-x scroll-smooth">
         {[
           {id: 'user_activity', label: 'តាមដាន & Alerts'},
-          {id: 'settings', label: 'Settings'},
           {id: 'report_edit', label: 'កែរបាយការណ៍'},
           {id: 'data', label: 'ទិន្នន័យ & ទីតាំង'},
           {id: 'send_msg', label: 'ផ្ញើសារ'},
