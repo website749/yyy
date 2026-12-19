@@ -1416,6 +1416,9 @@ input, textarea, select {
   font-size: 16px !important; 
   outline: none; 
   touch-action: manipulation;
+}
+button, a, [role="button"] {
+  touch-action: manipulation;
 } 
 
 .hide-scrollbar::-webkit-scrollbar { display: none; }
@@ -1454,7 +1457,19 @@ input, textarea, select {
 @keyframes bell-ring{0%,100%{transform:rotate(0)}15%{transform:rotate(14deg)}30%{transform:rotate(-12deg)}45%{transform:rotate(8deg)}60%{transform:rotate(-4deg)}}
 .bell-ring{animation:bell-ring 1.2s ease-in-out infinite;transform-origin:top center}
 
-/* Keep TopHeader & ChatView header crisp below iOS 26 progressive status-bar blur */
+/* Solid >=12px top anchor strip required by iOS 26 WebKit to suppress progressive status-bar blur */
+.ios-pwa-bar-fix {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top, 0px);
+  min-height: 12px;
+  background-color: #ffffff;
+  z-index: 9999;
+  pointer-events: none;
+}
+/* Keep TopHeader & ChatView header crisp with balanced spacing right below the status bar */
 .top-app-header,
 .chat-top-header {
   background-color: #ffffff !important;
@@ -1464,17 +1479,17 @@ input, textarea, select {
 @media (display-mode: standalone) and (max-width: 767px) {
   .top-app-header,
   .chat-top-header {
-    padding-top: calc(env(safe-area-inset-top, 44px) + 40px) !important;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
   }
 }
 @media (max-width: 767px) {
   html.is-ios-standalone .top-app-header,
   html.is-ios-standalone .chat-top-header {
-    padding-top: calc(env(safe-area-inset-top, 44px) + 40px) !important;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
   }
   html.is-ios-mobile:not(.is-ios-standalone) .top-app-header,
   html.is-ios-mobile:not(.is-ios-standalone) .chat-top-header {
-    padding-top: calc(env(safe-area-inset-top, 0px) + 20px) !important;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 10px) !important;
   }
 }
 
@@ -2379,9 +2394,14 @@ useEffect(() => {
   }, [currentPage, currentView, language, notificationsOpen]);
 
   useEffect(() => {
-    const existingThemeMeta = document.querySelector('meta[name="theme-color"]');
+    let _themeMeta = document.querySelector('meta[name="theme-color"]');
     const rootEl = document.getElementById('root');
-    if (existingThemeMeta) existingThemeMeta.remove();
+    if (!_themeMeta) {
+      _themeMeta = document.createElement('meta');
+      _themeMeta.name = 'theme-color';
+      document.head.appendChild(_themeMeta);
+    }
+    _themeMeta.content = '#ffffff';
     document.documentElement.style.height = fullViewportHeight;
     document.body.style.height = fullViewportHeight;
     if (rootEl) rootEl.style.height = fullViewportHeight;
@@ -2504,12 +2524,27 @@ useEffect(() => {
     };
   }, []);
 
+  // Exact distance in meters (avoids 10m rounding loss when tracking live walking movement)
+  const gpsDistanceMeters = (lat1, lon1, lat2, lon2) => {
+    if (!Number.isFinite(lat1) || !Number.isFinite(lon1) || !Number.isFinite(lat2) || !Number.isFinite(lon2)) return 999999;
+    const R = 6371000;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+
   // Unified high-accuracy GPS saver & continuous watcher (shared by background tracker and explicit GPS buttons)
   const persistUserLocation = (coords, forceWrite = false) => {
     if (!coords || !Number.isFinite(Number(coords.lat)) || !Number.isFinite(Number(coords.lng))) return;
+    const lat = Number(coords.lat);
+    const lng = Number(coords.lng);
+    if ((lat === 0 && lng === 0) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
     const loc = {
-      lat: Number(coords.lat),
-      lng: Number(coords.lng),
+      lat,
+      lng,
       accuracy: Number.isFinite(Number(coords.accuracy)) ? Math.round(Number(coords.accuracy)) : null,
       heading: Number.isFinite(Number(coords.heading)) ? Math.round(Number(coords.heading)) : null,
       speed: Number.isFinite(Number(coords.speed)) ? Number(coords.speed.toFixed(2)) : null,
@@ -2521,10 +2556,10 @@ useEffect(() => {
 
     if (db && user?.uid && !isAdmin && localStorage.getItem('tp_admin_session') !== 'true') {
       const prev = lastSavedGpsRef.current;
-      const distKm = (prev.time > 0) ? calculateDistance(prev.lat, prev.lng, loc.lat, loc.lng) : 999;
+      const distM = (prev.time > 0) ? gpsDistanceMeters(prev.lat, prev.lng, loc.lat, loc.lng) : 999999;
       const elapsedMs = Date.now() - prev.time;
-      // Write whenever user moves >= 15 meters OR >= 30 seconds passed (or forced)
-      if (forceWrite || prev.time === 0 || distKm >= 0.015 || elapsedMs >= 30000) {
+      // Live real-time update whenever user moves >= 8m OR >= 12s elapsed (or forced)
+      if (forceWrite || prev.time === 0 || distM >= 8 || elapsedMs >= 12000) {
         lastSavedGpsRef.current = { lat: loc.lat, lng: loc.lng, time: Date.now() };
         const profileRef = doc(db, 'artifacts', appId, 'public', 'data', 'user_data', user.uid);
         setDoc(profileRef, { lastLocation: loc, lastActive: Date.now() }, { merge: true }).catch(() => {});
@@ -2532,8 +2567,17 @@ useEffect(() => {
     }
   };
 
-  const startLiveGpsWatch = () => {
-    if (!navigator.geolocation || gpsWatchIdRef.current !== null) return;
+  const stopLiveGpsWatch = () => {
+    if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+      try { navigator.geolocation.clearWatch(gpsWatchIdRef.current); } catch {}
+      gpsWatchIdRef.current = null;
+    }
+  };
+
+  const startLiveGpsWatch = (restart = false) => {
+    if (!navigator.geolocation) return;
+    if (restart) stopLiveGpsWatch();
+    if (gpsWatchIdRef.current !== null) return;
     try {
       gpsWatchIdRef.current = navigator.geolocation.watchPosition(
         (pos) => {
@@ -2548,75 +2592,24 @@ useEffect(() => {
         (err) => {
           if (err && err.code === 1) {
             try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
-            if (gpsWatchIdRef.current !== null) {
-              navigator.geolocation.clearWatch(gpsWatchIdRef.current);
-              gpsWatchIdRef.current = null;
-            }
+            stopLiveGpsWatch();
+          } else {
+            // Temporary signal loss/timeout indoors: allow clean restart
+            stopLiveGpsWatch();
           }
         },
-        { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 }
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
       );
     } catch {}
   };
 
-  // Permission-aware automatic GPS tracking (runs once per session if never asked; silently watches if already granted; never re-prompts!)
+  // Permission-aware automatic LIVE GPS tracking (follows device movement continuously; re-syncs when returning to app)
   useEffect(() => {
     if (!user || !db || !authReady) return;
     let cancelled = false;
 
-    const initTracking = async () => {
-      if (!navigator.geolocation) return;
-      const perm = await queryGpsPermission();
-      const savedPerm = localStorage.getItem(GPS_PERM_KEY);
-      const cached = readCachedGps();
-
-      if (cancelled) return;
-
-      if (perm === 'granted') {
-        try { localStorage.setItem(GPS_PERM_KEY, 'granted'); } catch {}
-        // Silent instant high-accuracy fix + live movement watcher (zero popup)
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            if (cancelled) return;
-            persistUserLocation({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-              accuracy: pos.coords.accuracy,
-            }, true);
-            startLiveGpsWatch();
-          },
-          () => {
-            if (cancelled) return;
-            // Fallback to balanced accuracy if high-accuracy timed out indoors
-            navigator.geolocation.getCurrentPosition(
-              (pos) => {
-                if (cancelled) return;
-                persistUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }, true);
-              },
-              () => {},
-              { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
-            );
-            startLiveGpsWatch();
-          },
-          { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
-        );
-        return;
-      }
-
-      if (perm === 'denied' || savedPerm === 'denied') {
-        return;
-      }
-
-      // If user previously allowed on this device (e.g. iOS Safari resets prompt between sessions or user chose "Allow Once"),
-      // reuse cached coords instead of nagging with another popup automatically.
-      if (savedPerm === 'granted') {
-        if (cached) persistUserLocation(cached, false);
-        return;
-      }
-
-      // First-time user: ask at most once per session (never spam on every view/re-render)
-      if (sessionStorage.getItem('tp_gps_prompted_session') === 'true') return;
-      sessionStorage.setItem('tp_gps_prompted_session', 'true');
+    const fetchLiveAndWatch = (forceRestartWatch = false) => {
+      if (cancelled || !navigator.geolocation) return;
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           if (cancelled) return;
@@ -2624,25 +2617,83 @@ useEffect(() => {
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
+            heading: pos.coords.heading,
+            speed: pos.coords.speed,
           }, true);
-          startLiveGpsWatch();
+          startLiveGpsWatch(forceRestartWatch);
         },
         (err) => {
+          if (cancelled) return;
           if (err && err.code === 1) {
             try { localStorage.setItem(GPS_PERM_KEY, 'denied'); } catch {}
+            stopLiveGpsWatch();
+            return;
           }
+          // Balanced accuracy fallback if GPS signal is weak indoors
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              if (cancelled) return;
+              persistUserLocation({
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                accuracy: pos.coords.accuracy,
+              }, true);
+            },
+            () => {},
+            { enableHighAccuracy: false, timeout: 12000, maximumAge: 20000 }
+          );
+          startLiveGpsWatch(forceRestartWatch);
         },
-        { enableHighAccuracy: true, timeout: 18000, maximumAge: 15000 }
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 3000 }
       );
     };
 
+    const initTracking = async () => {
+      if (!navigator.geolocation) return;
+      const perm = await queryGpsPermission();
+      const savedPerm = localStorage.getItem(GPS_PERM_KEY);
+      if (cancelled) return;
+
+      if (perm === 'denied' || savedPerm === 'denied') {
+        return;
+      }
+
+      if (perm === 'granted') {
+        try { localStorage.setItem(GPS_PERM_KEY, 'granted'); } catch {}
+        fetchLiveAndWatch(false);
+        return;
+      }
+
+      // On iOS Safari/PWA, navigator.permissions.query often returns 'unknown'/'prompt' even after Allow.
+      // Calling getCurrentPosition + watchPosition keeps tracking REAL live device movement instead of freezing on cached home coords.
+      if (savedPerm === 'granted') {
+        fetchLiveAndWatch(false);
+        return;
+      }
+
+      // First-time user: request permission once per session
+      if (sessionStorage.getItem('tp_gps_prompted_session') === 'true') return;
+      sessionStorage.setItem('tp_gps_prompted_session', 'true');
+      fetchLiveAndWatch(false);
+    };
+
+    const onResume = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (localStorage.getItem(GPS_PERM_KEY) === 'granted') {
+        fetchLiveAndWatch(true);
+      }
+    };
+
     initTracking();
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('online', onResume);
     return () => {
       cancelled = true;
-      if (gpsWatchIdRef.current !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
-        gpsWatchIdRef.current = null;
-      }
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('online', onResume);
+      stopLiveGpsWatch();
     };
   }, [user?.uid, authReady]);
 
@@ -3944,9 +3995,10 @@ useEffect(() => {
             style={{ height: fullViewportHeight, minHeight: fullViewportHeight }}
           />
         )}
+        <div aria-hidden="true" className="ios-pwa-bar-fix md:hidden" />
         {cosmicTheme && <StarryGalaxyCanvas />}
 
-        <div className="absolute top-[calc(max(env(safe-area-inset-top,0px),28px)+8px)] md:top-6 right-5 z-[200] flex gap-1 bg-white/40 backdrop-blur-md p-1.5 rounded-xl border border-white/50 shadow-sm pointer-events-auto">
+        <div className="absolute top-[calc(env(safe-area-inset-top,0px)+14px)] md:top-6 right-4 z-[200] flex gap-1 bg-white/95 p-1.5 rounded-xl border border-slate-200/80 shadow-md pointer-events-auto">
             <button onClick={() => { setLanguage('kh'); applyAppLanguage('kh'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'kh' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>KH</button>
             <button onClick={() => { setLanguage('en'); applyAppLanguage('en'); }} className={`px-3 py-1.5 text-[10px] font-black rounded-lg transition-all ${language === 'en' ? 'bg-[#0F2B5C] text-white shadow-md' : 'text-[#0F2B5C] hover:bg-white/60'}`}>EN</button>
         </div>
@@ -4611,36 +4663,36 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
     }, []);
 
     return (
-        <div className="top-app-header bg-white border-b border-slate-200 pt-[calc(env(safe-area-inset-top,8px)+14px)] md:pt-4 px-4 pb-4 shadow-sm relative z-40 shrink-0 w-full">
-           <div aria-hidden="true" className="md:hidden fixed top-0 left-0 right-0 bg-white pointer-events-none z-[45]" style={{ height: 'calc(env(safe-area-inset-top, 0px) + 2px)' }} />
-           <div className="flex justify-between items-center mb-3">
-              <div className="flex items-center gap-2">
-                 <div className="w-8 h-8 bg-white rounded-full flex items-center justify-center overflow-hidden p-0.5 border border-slate-100">
+        <div className="top-app-header bg-white border-b border-slate-200 pt-[calc(env(safe-area-inset-top,0px)+12px)] md:pt-4 px-4 pb-3.5 shadow-sm relative z-40 shrink-0 w-full">
+           <div aria-hidden="true" className="ios-pwa-bar-fix md:hidden" />
+           <div className="flex justify-between items-center gap-2 mb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                 <div className="w-11 h-11 md:w-12 md:h-12 shrink-0 bg-white rounded-full flex items-center justify-center overflow-hidden p-0.5 border border-slate-200 shadow-sm">
                     {appLogo ? (
                        <img src={appLogo} className="w-full h-full object-cover rounded-full" alt="Logo" />
                     ) : (
-                       <GraduationCap className="w-5 h-5 text-[#0F2B5C]" />
+                       <GraduationCap className="w-6 h-6 text-[#0F2B5C]" />
                     )}
                  </div>
-                 <div>
-                    <h1 className="font-khmer-muol text-[14px] leading-tight text-[#0F2B5C] tracking-wide mt-1">វិទ្យាល័យស្តៅសន្តិភាព</h1>
+                 <div className="min-w-0">
+                    <h1 className="font-khmer-muol text-[17px] sm:text-[18px] md:text-[19px] leading-snug text-[#0F2B5C] tracking-wide truncate">វិទ្យាល័យស្តៅសន្តិភាព</h1>
                     {!isOnline && <span className="text-[9px] text-amber-600 font-bold bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5 inline-block"> Offline Mode ⚠️</span>}
                  </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                  <button 
                    onClick={() => {
                       localStorage.removeItem('tp_is_guest');
                       setCurrentPage('gateway');
                    }} 
-                   className="flex items-center justify-center p-1.5 text-[#0F2B5C] bg-slate-50 border border-slate-200 rounded-lg"
+                   className="flex items-center justify-center p-2 text-[#0F2B5C] bg-slate-50 border border-slate-200 rounded-xl active:scale-95 transition-transform shadow-sm"
                  >
-                    <ArrowLeft className="w-4 h-4 text-[#0F2B5C]" />
+                    <ArrowLeft className="w-4.5 h-4.5 text-[#0F2B5C]" />
                  </button>
 
                  <div className="relative">
-                     <button className="p-1.5 bg-slate-50 rounded-full active:scale-95 transition shadow-sm border border-slate-200 relative" onClick={() => {
+                     <button className="p-2 bg-slate-50 rounded-full active:scale-95 transition-transform shadow-sm border border-slate-200 relative" onClick={() => {
                         const nextOpen = !notificationsOpen;
                         setNotificationsOpen(nextOpen);
                         if (nextOpen) {
@@ -4651,7 +4703,7 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                           } catch {}
                         }
                      }}>
-                        <Bell className="w-4.5 h-4.5 text-[#0F2B5C]" />
+                        <Bell className="w-5 h-5 text-[#0F2B5C]" />
                         {/* ✅ [ចំណុច 4] Badge ស្ថិតនៅជ្រុងខាងលើ-ខាងស្តាំ តម្រឹមជាមួយឆ្អឹងជំនីរ ដោយស្ថិតក្នុងប៊ូតុង (relative) */}
                         {notifications && notifications.length > 0 && (
                           <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-rose-500 rounded-full animate-bounce flex items-center justify-center text-[9px] font-black text-white border-2 border-white">
@@ -4660,7 +4712,7 @@ const TopHeader = ({ setCurrentPage, notifications, notificationsOpen, setNotifi
                         )}
                      </button>
                      {notificationsOpen && (
-                        <div className="fixed inset-0 z-[4000] flex items-center justify-center bg-slate-900/60 backdrop-blur-md p-4 animate-in fade-in duration-200 pointer-events-auto font-khmer">
+                        <div className="fixed inset-0 z-[4000] flex items-center justify-center bg-slate-900/55 p-4 animate-in fade-in duration-150 pointer-events-auto font-khmer">
                           <div className="bg-white rounded-[24px] shadow-2xl w-full max-w-md max-h-[80vh] flex flex-col border border-slate-100 overflow-hidden animate-in zoom-in-95 duration-200 text-slate-800">
                             <div className="p-4 border-b border-slate-100 font-bold flex justify-between items-center bg-slate-50 shrink-0">
                               <div className="flex items-center gap-2.5">
@@ -6101,7 +6153,8 @@ const ChatView = ({ chats = [], user, profile, showToast, db, appId, setCurrentV
          </div>
       )}
 
-      <div className="chat-top-header p-2.5 border-b border-slate-200 bg-white flex items-center justify-between shrink-0 z-30 shadow-sm" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
+      <div className="chat-top-header p-2.5 border-b border-slate-200 bg-white flex items-center justify-between shrink-0 z-30 shadow-sm" style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}>
+        <div aria-hidden="true" className="ios-pwa-bar-fix md:hidden" />
         <div className="flex items-center gap-2.5">
            <button onClick={() => setActiveChatUser(null)} className="p-1.5 bg-slate-50 rounded-full border border-slate-200"><ArrowLeft className="w-4.5 h-4.5 text-slate-600"/></button>
            <div className="relative">
@@ -6778,6 +6831,13 @@ const AdminLiveTrackerMap = ({ usersList }) => {
   const geocoderRef = useRef(null);
   const [engine, setEngine] = useState('loading'); // 'loading' | 'google' | 'leaflet' | 'error'
   const [mapReady, setMapReady] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const openUserIdRef = useRef(null);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 15000);
+    return () => clearInterval(t);
+  }, []);
 
   const realUsers = useMemo(
     () => (usersList || []).filter(u => u && u.id !== 'admin_ramit_fixed_uid' && u.username && u.username !== 'ភ្ញៀវ'),
@@ -6793,14 +6853,14 @@ const AdminLiveTrackerMap = ({ usersList }) => {
       if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
       const updatedAt = Number(u.lastLocation?.updatedAt || u.lastLocation?.timestamp || u.lastActive || 0);
       const accuracy = Number.isFinite(Number(u.lastLocation?.accuracy)) ? Math.round(Number(u.lastLocation.accuracy)) : null;
-      const online = (Date.now() - (u.lastActive || updatedAt || 0)) < 120000;
+      const online = (nowTick - (u.lastActive || updatedAt || 0)) < 120000;
       items.push({ user: u, pos: { lat, lng }, updatedAt, accuracy, online });
     });
     items.sort((a, b) => (b.online - a.online) || (b.updatedAt - a.updatedAt));
     return items;
-  }, [realUsers]);
+  }, [realUsers, nowTick]);
 
-  const onlineCount = realUsers.filter(u => (Date.now() - (u.lastActive || 0)) < 120000).length;
+  const onlineCount = realUsers.filter(u => (nowTick - (u.lastActive || 0)) < 120000).length;
 
   // Choose map engine (Google Maps with automatic fallback to Leaflet/OpenStreetMap on auth/network failure)
   useEffect(() => {
@@ -6893,6 +6953,7 @@ const AdminLiveTrackerMap = ({ usersList }) => {
   };
 
   const openEntryPopup = (id) => {
+    openUserIdRef.current = id;
     const entry = markerDataRef.current[id];
     const m = markersRef.current[id];
     const map = mapRef.current;
@@ -7037,6 +7098,17 @@ const AdminLiveTrackerMap = ({ usersList }) => {
       }
     });
 
+    if (openUserIdRef.current && markerDataRef.current[openUserIdRef.current] && markersRef.current[openUserIdRef.current]) {
+      const openEntry = markerDataRef.current[openUserIdRef.current];
+      const openMarker = markersRef.current[openUserIdRef.current];
+      if (engine === 'google' && markersRef.current.__info) {
+        const key = `${openEntry.pos.lat.toFixed(3)},${openEntry.pos.lng.toFixed(3)}`;
+        markersRef.current.__info.setContent(buildPopupHtml(openEntry, geoCacheRef.current[key] || ''));
+      } else if (engine === 'leaflet' && openMarker.isPopupOpen && openMarker.isPopupOpen()) {
+        openMarker.setPopupContent(buildPopupHtml(openEntry, ''));
+      }
+    }
+
     if (!fittedRef.current && located.length > 0) {
       fitAllMarkers();
       fittedRef.current = true;
@@ -7098,7 +7170,7 @@ const AdminLiveTrackerMap = ({ usersList }) => {
                   </div>
                   <div className="text-[9.5px] text-green-600 mt-0.5 truncate">
                     {item.pos.lat.toFixed(5)}, {item.pos.lng.toFixed(5)}
-                    {item.updatedAt ? ` • ${new Date(item.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                    {item.updatedAt ? ` • ${new Date(item.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
                   </div>
                 </div>
                 <a
